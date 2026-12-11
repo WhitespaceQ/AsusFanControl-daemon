@@ -1,10 +1,45 @@
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::fmt;
 use std::io::{self, BufRead, Write};
+use std::str::FromStr;
 use thiserror::Error;
 
 pub const DEFAULT_PIPE_NAME: &str = r"\\.\pipe\AsusFanControl";
 pub const SERVICE_NAME: &str = "AsusFanControlService";
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResumePolicy {
+    /// Safe default: reset fans to BIOS/EC automatic mode before sleep and leave them in auto after wake.
+    #[default]
+    Auto,
+    /// Opt-in: re-initialize driver + pulse auto on wake, then restore pre-sleep manual fan speeds.
+    Restore,
+}
+
+impl fmt::Display for ResumePolicy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ResumePolicy::Auto => f.write_str("auto"),
+            ResumePolicy::Restore => f.write_str("restore"),
+        }
+    }
+}
+
+impl FromStr for ResumePolicy {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_ascii_lowercase().as_str() {
+            "auto" => Ok(ResumePolicy::Auto),
+            "restore" => Ok(ResumePolicy::Restore),
+            _ => Err(format!(
+                "invalid resume policy `{s}` (expected `auto` or `restore`)"
+            )),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -55,6 +90,8 @@ pub enum Response {
         version: String,
         fan_count: i32,
         mock_mode: bool,
+        #[serde(default)]
+        resume_policy: ResumePolicy,
     },
     FanCount {
         count: i32,
@@ -175,6 +212,7 @@ mod tests {
                 version: "0.1.0".into(),
                 fan_count: 2,
                 mock_mode: true,
+                resume_policy: ResumePolicy::Auto,
             },
             Response::FanCount { count: 2 },
             Response::FanSpeed {

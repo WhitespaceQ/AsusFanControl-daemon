@@ -1,35 +1,72 @@
-# Asus Fan Control
+# AsusFanControl (Rust Daemon + Userspace CLI)
 
-### Download
-Go to [releases](../../releases)
+Rust port of `AsusFanControl` that eliminates the UAC + `PsExec` workaround by splitting hardware access into a `LocalSystem` (`NT AUTHORITY\SYSTEM`) Windows Service daemon and an unprivileged userspace CLI.
 
-### Run
+## Architecture
 
-<details>
-    <summary>Command line: `AsusFanControl.exe`</summary>
-    
-    AsusFanControl.exe <args>
-        --get-fan-speeds
-        --set-fan-speeds=0-100 (percent value, 0 for turning off test mode)
-        --get-fan-count
-        --get-fan-speed=fanId (comma separated)
-        --set-fan-speed=fanId:0-100 (comma separated, percent value, 0 for turning off test mode)
-        --get-cpu-temp
-</details>
+- **`asus-fan-daemon`**: Runs as a Windows Service under `LocalSystem`, owns `AsusWinIO64.dll`, serializes hardware calls, serves requests over `\\.\pipe\AsusFanControl` (local-only with `PIPE_REJECT_REMOTE_CLIENTS`, accessible to authenticated local users without UAC), and protects fans across power transitions:
+  - **Startup:** Resets all fans to BIOS/EC auto mode (`0%`) to clear any stale state from crashes or Fast Startup.
+  - **Pre-sleep (`PBT_APMSUSPEND`):** Resets fans to auto mode synchronously before the system suspends.
+  - **Wake/Resume (`PBT_APMRESUME*`):** Always re-initializes `WinIoDriver` (`ShutdownWinIo()` -> `InitializeWinIo()`), pulses auto mode (`0%`), and defaults to staying in safe `auto` mode (or restores pre-sleep manual speeds if `--resume-policy restore` is configured).
+  - **Shutdown / Stop (`PRESHUTDOWN` / `STOP`):** Resets fans to auto mode (`0%`) before teardown.
+- **`asus-fan-cli`**: Normal-user CLI communicating with the daemon over the Named Pipe. Supports both legacy `AsusFanControl.exe` flags and modern subcommands.
 
-GUI: `AsusFanControlGUI.exe`  
+## Build
 
-![AsusFanControlGUI](https://github.com/Karmel0x/AsusFanControl/assets/25367564/fe197ad0-7079-4d51-ae78-177cb6369e96)
+See [BUILD.md](./BUILD.md) for full build instructions, prerequisites, and troubleshooting.
 
-### Why need it?
-My laptop does not support the [Fan Profile](https://github.com/Karmel0x/AsusFanControl/assets/25367564/924d990a-bf20-4b8d-bf9d-56c460174d99) option, but it often overheats. Looked for apps to control fans, but none is working.
+## One-Time Service Installation (Elevated Terminal)
 
-### Compatibility
-This program should work on any laptop with x64 windows where [Fan Diagnosis](https://github.com/Karmel0x/AsusFanControl/assets/25367564/7129833b-97af-4da8-9148-b71e49552ea4) in [MyASUS](https://apps.microsoft.com/store/detail/myasus/9N7R5S6B0ZZH) application is working as it is using same library.
+```powershell
+.\asus-fan-cli.exe service install
+```
 
-[ASUS System Control Interface](https://www.asus.com/support/faq/1047338/) is necessary for this software to work - `ASUS System Analysis` service [must be running](../../issues/16). It's automatically installed with `MyASUS` app.
+This registers `AsusFanControlService` running as `LocalSystem` (auto-start, safe `--resume-policy auto` default) and starts it immediately. To opt into restoring fixed fan speeds after sleep/wake:
 
-Included `AsusWinIO64.dll` is licenced to `(c) ASUSTek COMPUTER INC.` which can be found in `C:\Windows\System32\DriverStore\FileRepository\asussci2.inf_amd64_-\ASUSSystemAnalysis\` if you have MyASUS installed.
+```powershell
+.\asus-fan-cli.exe service install --resume-policy restore
+```
 
-[Works on](../../issues/13): 
-- ASUS: VivoBook, ZenBook, TUF Gaming, ROG Strix, ROG Zephyrus, ROG Flow
+Other service commands:
+
+```powershell
+.\asus-fan-cli.exe service status
+.\asus-fan-cli.exe service stop
+.\asus-fan-cli.exe service start
+.\asus-fan-cli.exe service uninstall
+```
+
+## Daily Usage (Standard Non-Admin Terminal)
+
+### Modern Subcommands
+
+```powershell
+asus-fan-cli status
+asus-fan-cli count
+asus-fan-cli temp
+asus-fan-cli speeds
+asus-fan-cli get 0 1
+asus-fan-cli set 75           # set all fans to 75%
+asus-fan-cli set 60 0         # set fan 0 to 60%
+asus-fan-cli set 0            # turn off manual test mode (auto)
+asus-fan-cli --json speeds    # JSON output
+```
+
+### Legacy Flag Compatibility
+
+```powershell
+asus-fan-cli --get-fan-count
+asus-fan-cli --get-cpu-temp
+asus-fan-cli --get-fan-speeds
+asus-fan-cli --get-fan-speed=0,1
+asus-fan-cli --set-fan-speeds=50
+asus-fan-cli --set-fan-speed=0:50,1:75
+asus-fan-cli --set-fan-speeds=0
+```
+
+## Foreground Mock Testing (No Hardware / No Admin)
+
+```powershell
+asus-fan-daemon.exe --console --mock
+asus-fan-cli.exe status
+```

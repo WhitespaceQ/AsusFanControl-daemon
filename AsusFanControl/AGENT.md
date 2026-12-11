@@ -4,7 +4,7 @@ Engineering guide for AI coding agents and contributors working in the `AsusFanC
 
 ## 1. Repository Overview
 
-`AsusFanControl` is a Rust workspace that replaces the legacy C# / .NET 7.0 CLI (now archived in `legacy/`). It wraps the proprietary native Windows x64 DLL `AsusWinIO64.dll` (`AsusSystemAnalysis`) to read CPU temperature, query fan counts/RPMs, and control fan PWM duty cycles on ASUS laptops.
+`AsusFanControl` is a Rust workspace that wraps the proprietary native Windows x64 DLL `AsusWinIO64.dll` (`AsusSystemAnalysis`) to read CPU temperature, query fan counts/RPMs, and control fan PWM duty cycles on ASUS laptops.
 
 Because the underlying WinIO kernel driver only accepts requests from `NT AUTHORITY\SYSTEM`, the workspace splits responsibilities into:
 - **`asus-fan-daemon`:** A Windows Service running as `LocalSystem` (`NT AUTHORITY\SYSTEM`) that loads `AsusWinIO64.dll`, serializes hardware calls, resets fans to auto mode on shutdown, and exposes a local-only Named Pipe (`\\.\pipe\AsusFanControl`).
@@ -18,7 +18,7 @@ Because the underlying WinIO kernel driver only accepts requests from `NT AUTHOR
 - `crates/asus-fan-daemon/` — Windows Service (`LocalSystem`) + `--console`/`--mock` debug mode + SDDL-protected Named Pipe server.
 - `crates/asus-fan-cli/` — Userspace CLI (`clap`) supporting both legacy flags and modern subcommands, `--json`, and `service` management.
 - `AsusWinIO64.dll` — Prebuilt native PE32+ (`x86_64`, machine `0x8664`) DLL required at runtime next to `asus-fan-daemon.exe`. **Do not delete or modify.**
-- `legacy/` — Archived C# / .NET 7.0 reference implementation (`Program.cs`, `AsusControl.cs`, `AsusWinIO64.cs`, etc.).
+- `BUILD.md` / `README.md` / `GOALS.md` — Build, usage, and architecture documentation.
 
 ---
 
@@ -36,28 +36,24 @@ Because the underlying WinIO kernel driver only accepts requests from `NT AUTHOR
    - Functions such as `HealthyTable_SetFanIndex(index)` mutate driver-side state read/written by `HealthyTable_FanRPM()`, `HealthyTable_SetFanTestMode()`, and `HealthyTable_SetFanPwmDuty()`.
    - All calls into `WinIoDriver` are serialized via `&mut self` behind a `Mutex` in `asus-fan-daemon`.
 
-4. **Exact C# → Rust FFI Mapping (Microsoft x64 ABI):**
+4. **Exact Native FFI Mapping (Microsoft x64 ABI):**
 
-   | Symbol | C# Signature (`AsusWinIO64.cs`) | Rust Signature (`extern "system"`) | Notes |
-   |---|---|---|---|
-   | `InitializeWinIo` | `void InitializeWinIo()` | `unsafe extern "system" fn()` | Called once on `WinIoDriver::open`. |
-   | `ShutdownWinIo` | `void ShutdownWinIo()` | `unsafe extern "system" fn()` | Called deterministically in `Drop`. |
-   | `HealthyTable_FanCounts` | `int HealthyTable_FanCounts()` | `unsafe extern "system" fn() -> i32` | Returns number of controllable fans. |
-   | `HealthyTable_SetFanIndex` | `void HealthyTable_SetFanIndex(byte index)` | `unsafe extern "system" fn(u8)` | Selects active fan index before read/write. |
-   | `HealthyTable_FanRPM` | `int HealthyTable_FanRPM()` | `unsafe extern "system" fn() -> i32` | Reads RPM for selected fan index. |
-   | `HealthyTable_SetFanTestMode` | `void HealthyTable_SetFanTestMode(char mode)` | `unsafe extern "system" fn(u8)` | C# `DllImport` defaults to `CharSet.Ansi`, so `char` is a 1-byte `u8` (`0x00` = auto, `0x01` = manual). |
-   | `HealthyTable_SetFanPwmDuty` | `void HealthyTable_SetFanPwmDuty(short duty)` | `unsafe extern "system" fn(i16)` | Accepts `0..=255` duty value widened to `i16`. |
-   | `Thermal_Read_Cpu_Temperature` | `ulong Thermal_Read_Cpu_Temperature()` | `unsafe extern "system" fn() -> u64` | Returns CPU temperature reading. |
+   | Symbol | Rust Signature (`extern "system"`) | Notes |
+   |---|---|---|
+   | `InitializeWinIo` | `unsafe extern "system" fn()` | Called once on `WinIoDriver::open`. |
+   | `ShutdownWinIo` | `unsafe extern "system" fn()` | Called deterministically in `Drop`. |
+   | `HealthyTable_FanCounts` | `unsafe extern "system" fn() -> i32` | Returns number of controllable fans. |
+   | `HealthyTable_SetFanIndex` | `unsafe extern "system" fn(u8)` | Selects active fan index before read/write. |
+   | `HealthyTable_FanRPM` | `unsafe extern "system" fn() -> i32` | Reads RPM for selected fan index. |
+   | `HealthyTable_SetFanTestMode` | `unsafe extern "system" fn(u8)` | `0x00` = auto, `0x01` = manual/test mode. |
+   | `HealthyTable_SetFanPwmDuty` | `unsafe extern "system" fn(i16)` | Accepts `0..=255` duty value widened to `i16`. |
+   | `Thermal_Read_Cpu_Temperature` | `unsafe extern "system" fn() -> u64` | Returns CPU temperature reading. |
 
 ---
 
 ## 3. Toolchain & Build Notes
 
-- **Observed Rust toolchain:** `rustc 1.99.1` / `cargo 1.99.1` targeting `x86_64-pc-windows-gnu`.
-- **MSYS2 binutils for GNU target:** `windows-sys` / `libloading` import-lib generation invokes `dlltool.exe` + `as.exe`. Chocolatey's `self-contained` Rust bin dir lacks `as.exe`, so ensure `C:\msys64\ucrt64\bin` (or another full MinGW binutils `bin/` directory) is prepended to `PATH` when building.
-- **Controlled Folder Access:** On Windows machines where `Documents\` is protected by Defender Controlled Folder Access, writing `.exe` build scripts into `AsusFanControl\target\` may fail with `No such file or directory` / `os error 2`. Set `CARGO_TARGET_DIR=$env:TEMP\afc_target` when building/testing.
-
-### Build & Test Commands
+See [BUILD.md](./BUILD.md) for full details. Quick command:
 
 ```powershell
 $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"

@@ -1,3 +1,623 @@
+mod client;
+mod service_mgr;
+
+use crate::client::PipeClient;
+use crate::service_mgr::{
+    install_service, is_access_denied, query_service_state, start_service, stop_service,
+    uninstall_service,
+};
+use asus_fan_protocol::{Request, Response, DEFAULT_PIPE_NAME, SERVICE_NAME};
+use clap::{CommandFactory, Parser, Subcommand};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::str::FromStr;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FanSetting {
+    fan_id: u8,
+    percent: u8,
+}
+
+impl FromStr for FanSetting {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let (id_str, pct_str) = s
+            .split_once(':')
+            .ok_or_else(|| format!("expected `<fanId>:<0-100>`, got `{s}`"))?;
+        let fan_id = id_str
+            .parse::<u8>()
+            .map_err(|_| format!("invalid fanId `{id_str}`"))?;
+        let percent = pct_str
+            .parse::<u8>()
+            .map_err(|_| format!("invalid percent `{pct_str}`"))?;
+        if percent > 100 {
+            return Err(format!("percent {percent} is out of range (must be 0..=100)"));
+        }
+        Ok(Self { fan_id, percent })
+    }
+}
+
+fn parse_percent(s: &str) -> Result<u8, String> {
+    let p = s
+        .parse::<u8>()
+        .map_err(|_| format!("invalid percent `{s}`"))?;
+    if p > 100 {
+        return Err(format!("percent {p} is out of range (must be 0..=100)"));
+    }
+    Ok(p)
+}
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "asus-fan-cli",
+    version,
+    about = "Userspace CLI client for AsusFanControl SYSTEM daemon"
+)]
+struct Cli {
+    /// Named pipe path for communicating with the daemon.
+    #[arg(long, global = true, default_value = DEFAULT_PIPE_NAME)]
+    pipe: String,
+
+    /// Output results as JSON.
+    #[arg(long, global = true)]
+    json: bool,
+
+    // --- Legacy flags matching original AsusFanControl.exe ---
+    /// [Legacy] Print speeds for all fans.
+    #[arg(long)]
+    get_fan_speeds: bool,
+
+    /// [Legacy] Set speed (0-100, 0 turns off test mode) for all fans.
+    #[arg(long, value_name = "0-100", value_parser = parse_percent)]
+    set_fan_speeds: Option<u8>,
+
+    /// [Legacy] Print controllable fan count.
+    #[arg(long)]
+    get_fan_count: bool,
+
+    /// [Legacy] Print speed for specific fan ID(s), comma-separated.
+    #[arg(long, value_name = "fanId[,fanId...]", value_delimiter = ',')]
+    get_fan_speed: Option<Vec<u8>>,
+
+    /// [Legacy] Set speed for specific fan(s): fanId:0-100 (comma-separated).
+    #[arg(long, value_name = "fanId:0-100[,...]", value_delimiter = ',')]
+    set_fan_speed: Option<Vec<FanSetting>>,
+
+    /// [Legacy] Print current CPU temperature.
+    #[arg(long)]
+    get_cpu_temp: bool,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+impl Cli {
+    fn has_legacy_flags(&self) -> bool {
+        self.get_fan_speeds
+            || self.set_fan_speeds.is_some()
+            || self.get_fan_count
+            || self.get_fan_speed.is_some()
+            || self.set_fan_speed.is_some()
+            || self.get_cpu_temp
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Show speeds (RPM) of all fans.
+    Speeds,
+    /// Show number of controllable fans.
+    Count,
+    /// Show CPU temperature.
+    Temp,
+    /// Get fan speed(s) for specific fan ID(s), or all fans if omitted.
+    Get { fan_ids: Vec<u8> },
+    /// Set fan speed percentage (0 = auto/test mode off) for specific fan(s) or all fans.
+    Set {
+        #[arg(value_parser = parse_percent)]
+        percent: u8,
+        fan_ids: Vec<u8>,
+    },
+    /// Ping the daemon and show runtime status.
+    Status,
+    /// Install, start, stop, or query the Windows SYSTEM service (requires admin for changes).
+    Service {
+        #[command(subcommand)]
+        action: ServiceAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ServiceAction {
+    /// Install AsusFanControlService running as LocalSystem (requires Administrator).
+    Install {
+        /// Path to asus-fan-daemon.exe (defaults to alongside asus-fan-cli.exe).
+        #[arg(long)]
+        daemon_path: Option<PathBuf>,
+        /// Configure service to run in --mock mode (no AsusWinIO64.dll required).
+        #[arg(long)]
+        mock: bool,
+        /// Install without starting the service immediately.
+        #[arg(long)]
+        no_start: bool,
+    },
+    /// Stop and uninstall AsusFanControlService (requires Administrator).
+    Uninstall,
+    /// Start AsusFanControlService (requires Administrator).
+    Start,
+    /// Stop AsusFanControlService (requires Administrator).
+    Stop,
+    /// Query Windows service state and daemon pipe reachability.
+    Status,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum JsonItem {
+    FanSpeeds { rpms: Vec<i32> },
+    FanCount { count: i32 },
+    FanSpeed { fan_index: u8, rpm: i32 },
+    SetFanSpeeds { percent: u8, test_mode_off: bool },
+    SetFanSpeed {
+        fan_index: u8,
+        percent: u8,
+        test_mode_off: bool,
+    },
+    CpuTemp { temp: u64 },
+    DaemonStatus {
+        version: String,
+        fan_count: i32,
+        mock_mode: bool,
+    },
+}
+
+fn print_json<T: Serialize>(value: &T) {
+    println!("{}", serde_json::to_string_pretty(value).unwrap());
+}
+
+fn run_legacy(cli: &Cli) -> Result<(), String> {
+    let mut client = PipeClient::connect(&cli.pipe).map_err(|e| e.to_string())?;
+    let mut json_items = Vec::new();
+
+    if cli.get_fan_speeds {
+        match client.send(&Request::GetFanSpeeds).map_err(|e| e.to_string())? {
+            Response::FanSpeeds { rpms } => {
+                if cli.json {
+                    json_items.push(JsonItem::FanSpeeds { rpms });
+                } else {
+                    let joined = rpms
+                        .iter()
+                        .map(|r| r.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    println!("Current fan speeds: {joined} RPM");
+                }
+            }
+            _ => return Err("unexpected response for GetFanSpeeds".into()),
+        }
+    }
+
+    if let Some(percent) = cli.set_fan_speeds {
+        client
+            .send(&Request::SetFanSpeeds { percent })
+            .map_err(|e| e.to_string())?;
+        if cli.json {
+            json_items.push(JsonItem::SetFanSpeeds {
+                percent,
+                test_mode_off: percent == 0,
+            });
+        } else if percent == 0 {
+            println!("Test mode turned off");
+        } else {
+            println!("New fan speeds: {percent}%");
+        }
+    }
+
+    if let Some(ref fan_ids) = cli.get_fan_speed {
+        for &fan_index in fan_ids {
+            match client
+                .send(&Request::GetFanSpeed { fan_index })
+                .map_err(|e| e.to_string())?
+            {
+                Response::FanSpeed { fan_index, rpm } => {
+                    if cli.json {
+                        json_items.push(JsonItem::FanSpeed { fan_index, rpm });
+                    } else {
+                        println!("Current fan speed for fan {fan_index}: {rpm} RPM");
+                    }
+                }
+                _ => return Err("unexpected response for GetFanSpeed".into()),
+            }
+        }
+    }
+
+    if cli.get_fan_count {
+        match client.send(&Request::GetFanCount).map_err(|e| e.to_string())? {
+            Response::FanCount { count } => {
+                if cli.json {
+                    json_items.push(JsonItem::FanCount { count });
+                } else {
+                    println!("Fan count: {count}");
+                }
+            }
+            _ => return Err("unexpected response for GetFanCount".into()),
+        }
+    }
+
+    if let Some(ref settings) = cli.set_fan_speed {
+        for setting in settings {
+            client
+                .send(&Request::SetFanSpeed {
+                    fan_index: setting.fan_id,
+                    percent: setting.percent,
+                })
+                .map_err(|e| e.to_string())?;
+            if cli.json {
+                json_items.push(JsonItem::SetFanSpeed {
+                    fan_index: setting.fan_id,
+                    percent: setting.percent,
+                    test_mode_off: setting.percent == 0,
+                });
+            } else if setting.percent == 0 {
+                println!("Test mode turned off for fan {}", setting.fan_id);
+            } else {
+                println!(
+                    "New fan speed for fan {}: {}%",
+                    setting.fan_id, setting.percent
+                );
+            }
+        }
+    }
+
+    if cli.get_cpu_temp {
+        match client.send(&Request::GetCpuTemp).map_err(|e| e.to_string())? {
+            Response::CpuTemp { temp } => {
+                if cli.json {
+                    json_items.push(JsonItem::CpuTemp { temp });
+                } else {
+                    println!("Current CPU temp: {temp}");
+                }
+            }
+            _ => return Err("unexpected response for GetCpuTemp".into()),
+        }
+    }
+
+    if cli.json {
+        print_json(&json_items);
+    }
+
+    Ok(())
+}
+
+fn run_service_action(action: ServiceAction, pipe: &str, json: bool) -> Result<(), String> {
+    let map_err = |e: service_mgr::ServiceMgrError| {
+        if is_access_denied(&e) {
+            "Administrator privileges are required for this service operation. Re-run from an elevated terminal.".to_string()
+        } else {
+            e.to_string()
+        }
+    };
+
+    match action {
+        ServiceAction::Install {
+            daemon_path,
+            mock,
+            no_start,
+        } => {
+            let exe = install_service(daemon_path, mock, !no_start).map_err(map_err)?;
+            if json {
+                print_json(&serde_json::json!({
+                    "service": SERVICE_NAME,
+                    "installed": true,
+                    "started": !no_start,
+                    "executable": exe,
+                }));
+            } else {
+                println!(
+                    "Installed service `{SERVICE_NAME}` ({}) as LocalSystem{}",
+                    exe.display(),
+                    if no_start { "" } else { " and started it." }
+                );
+            }
+        }
+        ServiceAction::Uninstall => {
+            uninstall_service().map_err(map_err)?;
+            if json {
+                print_json(&serde_json::json!({
+                    "service": SERVICE_NAME,
+                    "uninstalled": true,
+                }));
+            } else {
+                println!("Uninstalled service `{SERVICE_NAME}`.");
+            }
+        }
+        ServiceAction::Start => {
+            start_service().map_err(map_err)?;
+            if json {
+                print_json(&serde_json::json!({
+                    "service": SERVICE_NAME,
+                    "state": "Running",
+                }));
+            } else {
+                println!("Started service `{SERVICE_NAME}`.");
+            }
+        }
+        ServiceAction::Stop => {
+            stop_service().map_err(map_err)?;
+            if json {
+                print_json(&serde_json::json!({
+                    "service": SERVICE_NAME,
+                    "state": "Stopped",
+                }));
+            } else {
+                println!("Stopped service `{SERVICE_NAME}`.");
+            }
+        }
+        ServiceAction::Status => {
+            let svc_state = query_service_state().map(|s| format!("{s:?}"));
+            let ping = PipeClient::connect(pipe).and_then(|mut c| c.send(&Request::Ping));
+            if json {
+                print_json(&serde_json::json!({
+                    "service": SERVICE_NAME,
+                    "service_state": svc_state.as_ref().ok(),
+                    "service_error": svc_state.as_ref().err().map(|e| e.to_string()),
+                    "pipe": pipe,
+                    "daemon_reachable": ping.is_ok(),
+                }));
+            } else {
+                match svc_state {
+                    Ok(state) => println!("Service `{SERVICE_NAME}` state: {state}"),
+                    Err(e) => println!("Service `{SERVICE_NAME}` query failed: {e}"),
+                }
+                match ping {
+                    Ok(Response::Pong {
+                        version,
+                        fan_count,
+                        mock_mode,
+                    }) => println!(
+                        "Daemon pipe `{pipe}` reachable (v{version}, fans={fan_count}, mock={mock_mode})"
+                    ),
+                    Ok(_) => println!("Daemon pipe `{pipe}` reachable"),
+                    Err(e) => println!("Daemon pipe `{pipe}` unreachable: {e}"),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn run_subcommand(cmd: Command, pipe: &str, json: bool) -> Result<(), String> {
+    if let Command::Service { action } = cmd {
+        return run_service_action(action, pipe, json);
+    }
+
+    let mut client = PipeClient::connect(pipe).map_err(|e| e.to_string())?;
+    match cmd {
+        Command::Speeds => match client.send(&Request::GetFanSpeeds).map_err(|e| e.to_string())? {
+            Response::FanSpeeds { rpms } => {
+                if json {
+                    print_json(&JsonItem::FanSpeeds { rpms });
+                } else {
+                    let joined = rpms
+                        .iter()
+                        .map(|r| r.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    println!("Current fan speeds: {joined} RPM");
+                }
+            }
+            _ => return Err("unexpected response for Speeds".into()),
+        },
+        Command::Count => match client.send(&Request::GetFanCount).map_err(|e| e.to_string())? {
+            Response::FanCount { count } => {
+                if json {
+                    print_json(&JsonItem::FanCount { count });
+                } else {
+                    println!("Fan count: {count}");
+                }
+            }
+            _ => return Err("unexpected response for Count".into()),
+        },
+        Command::Temp => match client.send(&Request::GetCpuTemp).map_err(|e| e.to_string())? {
+            Response::CpuTemp { temp } => {
+                if json {
+                    print_json(&JsonItem::CpuTemp { temp });
+                } else {
+                    println!("Current CPU temp: {temp}");
+                }
+            }
+            _ => return Err("unexpected response for Temp".into()),
+        },
+        Command::Get { fan_ids } => {
+            if fan_ids.is_empty() {
+                return run_subcommand(Command::Speeds, pipe, json);
+            }
+            let mut items = Vec::new();
+            for fan_index in fan_ids {
+                match client
+                    .send(&Request::GetFanSpeed { fan_index })
+                    .map_err(|e| e.to_string())?
+                {
+                    Response::FanSpeed { fan_index, rpm } => {
+                        if json {
+                            items.push(JsonItem::FanSpeed { fan_index, rpm });
+                        } else {
+                            println!("Current fan speed for fan {fan_index}: {rpm} RPM");
+                        }
+                    }
+                    _ => return Err("unexpected response for Get".into()),
+                }
+            }
+            if json {
+                print_json(&items);
+            }
+        }
+        Command::Set { percent, fan_ids } => {
+            if fan_ids.is_empty() {
+                client
+                    .send(&Request::SetFanSpeeds { percent })
+                    .map_err(|e| e.to_string())?;
+                if json {
+                    print_json(&JsonItem::SetFanSpeeds {
+                        percent,
+                        test_mode_off: percent == 0,
+                    });
+                } else if percent == 0 {
+                    println!("Test mode turned off");
+                } else {
+                    println!("New fan speeds: {percent}%");
+                }
+            } else {
+                let mut items = Vec::new();
+                for fan_index in fan_ids {
+                    client
+                        .send(&Request::SetFanSpeed { fan_index, percent })
+                        .map_err(|e| e.to_string())?;
+                    if json {
+                        items.push(JsonItem::SetFanSpeed {
+                            fan_index,
+                            percent,
+                            test_mode_off: percent == 0,
+                        });
+                    } else if percent == 0 {
+                        println!("Test mode turned off for fan {fan_index}");
+                    } else {
+                        println!("New fan speed for fan {fan_index}: {percent}%");
+                    }
+                }
+                if json {
+                    print_json(&items);
+                }
+            }
+        }
+        Command::Status => match client.send(&Request::Ping).map_err(|e| e.to_string())? {
+            Response::Pong {
+                version,
+                fan_count,
+                mock_mode,
+            } => {
+                if json {
+                    print_json(&JsonItem::DaemonStatus {
+                        version,
+                        fan_count,
+                        mock_mode,
+                    });
+                } else {
+                    println!(
+                        "Daemon running on `{pipe}` (v{version}, fan_count={fan_count}, mock={mock_mode})"
+                    );
+                }
+            }
+            _ => return Err("unexpected response for Status".into()),
+        },
+        Command::Service { .. } => unreachable!(),
+    }
+    Ok(())
+}
+
 fn main() {
-    println!("asus-fan-cli stub");
+    let cli = Cli::parse();
+
+    if cli.command.is_some() && cli.has_legacy_flags() {
+        eprintln!("error: cannot mix subcommands with legacy flags");
+        std::process::exit(2);
+    }
+
+    let result = match cli.command {
+        Some(cmd) => run_subcommand(cmd, &cli.pipe, cli.json),
+        None if cli.has_legacy_flags() => run_legacy(&cli),
+        None => {
+            let _ = Cli::command().print_help();
+            println!();
+            std::process::exit(1);
+        }
+    };
+
+    if let Err(err) = result {
+        eprintln!("error: {err}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_fan_setting_and_rejects_bad_values() {
+        assert_eq!(
+            "0:50".parse::<FanSetting>().unwrap(),
+            FanSetting {
+                fan_id: 0,
+                percent: 50
+            }
+        );
+        assert_eq!(
+            "1:0".parse::<FanSetting>().unwrap(),
+            FanSetting {
+                fan_id: 1,
+                percent: 0
+            }
+        );
+        assert!("0:101".parse::<FanSetting>().is_err());
+        assert!("bad".parse::<FanSetting>().is_err());
+        assert!(":50".parse::<FanSetting>().is_err());
+    }
+
+    #[test]
+    fn parses_legacy_flags_in_combination() {
+        let cli = Cli::try_parse_from([
+            "asus-fan-cli",
+            "--get-fan-count",
+            "--get-fan-speeds",
+            "--get-fan-speed=0,1",
+            "--set-fan-speed=0:40,1:80",
+            "--set-fan-speeds=0",
+            "--get-cpu-temp",
+        ])
+        .unwrap();
+
+        assert!(cli.has_legacy_flags());
+        assert!(cli.get_fan_count);
+        assert!(cli.get_fan_speeds);
+        assert_eq!(cli.get_fan_speed, Some(vec![0, 1]));
+        assert_eq!(
+            cli.set_fan_speed,
+            Some(vec![
+                FanSetting {
+                    fan_id: 0,
+                    percent: 40
+                },
+                FanSetting {
+                    fan_id: 1,
+                    percent: 80
+                },
+            ])
+        );
+        assert_eq!(cli.set_fan_speeds, Some(0));
+        assert!(cli.get_cpu_temp);
+    }
+
+    #[test]
+    fn parses_modern_subcommands() {
+        let cli = Cli::try_parse_from(["asus-fan-cli", "--json", "set", "65", "0", "1"]).unwrap();
+        assert!(cli.json);
+        assert!(!cli.has_legacy_flags());
+        assert!(matches!(
+            cli.command,
+            Some(Command::Set {
+                percent: 65,
+                ref fan_ids
+            }) if fan_ids == &[0, 1]
+        ));
+
+        let svc = Cli::try_parse_from(["asus-fan-cli", "service", "install", "--mock"]).unwrap();
+        assert!(matches!(
+            svc.command,
+            Some(Command::Service {
+                action: ServiceAction::Install { mock: true, .. }
+            })
+        ));
+    }
 }

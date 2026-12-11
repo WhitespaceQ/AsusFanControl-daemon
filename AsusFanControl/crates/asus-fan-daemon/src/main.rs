@@ -4,11 +4,13 @@ mod server;
 mod service;
 
 use crate::pipe::ShutdownSignal;
-use crate::server::run_server;
-use crate::service::{create_driver, run_windows_service, DaemonConfig};
-use asus_fan_protocol::DEFAULT_PIPE_NAME;
+use crate::server::{
+    run_server_with_state, DriverState, DEFAULT_RESUME_SETTLE_DELAY,
+};
+use crate::service::{make_driver_factory, run_windows_service, DaemonConfig};
+use asus_fan_protocol::{ResumePolicy, DEFAULT_PIPE_NAME};
 use clap::Parser;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use windows_sys::Win32::Foundation::BOOL;
 use windows_sys::Win32::System::Console::{
     SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_C_EVENT, CTRL_SHUTDOWN_EVENT,
@@ -32,6 +34,10 @@ struct Args {
     /// Disable resetting all fans to auto mode (0%) when the daemon stops.
     #[arg(long)]
     no_reset_on_stop: bool,
+
+    /// Behavior after waking from sleep/hibernation: `auto` (safe default) or `restore`.
+    #[arg(long, default_value = "auto")]
+    resume_policy: ResumePolicy,
 }
 
 static CONSOLE_SHUTDOWN: OnceLock<ShutdownSignal> = OnceLock::new();
@@ -55,12 +61,18 @@ fn run_console(cfg: DaemonConfig) -> Result<(), Box<dyn std::error::Error>> {
         SetConsoleCtrlHandler(Some(console_ctrl_handler), 1);
     }
 
-    let driver = create_driver(cfg.mock)?;
+    let factory = make_driver_factory(cfg.mock);
+    let state = Arc::new(Mutex::new(DriverState::open(
+        factory,
+        cfg.reset_on_stop,
+        cfg.resume_policy,
+        DEFAULT_RESUME_SETTLE_DELAY,
+    )?));
     eprintln!(
-        "asus-fan-daemon listening on {} (mock={}, reset_on_stop={})",
-        cfg.pipe_name, cfg.mock, cfg.reset_on_stop
+        "asus-fan-daemon listening on {} (mock={}, reset_on_stop={}, resume_policy={})",
+        cfg.pipe_name, cfg.mock, cfg.reset_on_stop, cfg.resume_policy
     );
-    run_server(&cfg.pipe_name, driver, cfg.reset_on_stop, shutdown)?;
+    run_server_with_state(&cfg.pipe_name, state, shutdown)?;
     eprintln!("asus-fan-daemon stopped cleanly.");
     Ok(())
 }
@@ -71,6 +83,7 @@ fn main() {
         pipe_name: args.pipe,
         mock: args.mock,
         reset_on_stop: !args.no_reset_on_stop,
+        resume_policy: args.resume_policy,
     };
 
     if args.console {
@@ -90,13 +103,13 @@ fn main() {
 mod tests {
     use super::*;
     use crate::security::to_wide_null;
+    use crate::server::DriverFactory;
     use asus_fan_driver::{FanDriver, MockDriver};
     use asus_fan_protocol::{read_message, write_message, ErrorCode, Request, Response};
     use std::fs::File;
     use std::io::BufReader;
     use std::os::windows::io::FromRawHandle;
     use std::ptr;
-    use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::Duration;
     use windows_sys::Win32::Foundation::{
@@ -179,13 +192,20 @@ mod tests {
     fn named_pipe_ipc_and_shutdown_failsafe() {
         let pipe_name = format!(r"\\.\pipe\AsusFanControlTest_{}", std::process::id());
         let mock_state = Arc::new(Mutex::new(MockDriver::with_fans(2, 58)));
-        let driver = Box::new(SharedMock(Arc::clone(&mock_state)));
+        let mock_for_factory = Arc::clone(&mock_state);
+        let factory: DriverFactory = Arc::new(move || {
+            Ok(Box::new(SharedMock(Arc::clone(&mock_for_factory))) as Box<dyn FanDriver>)
+        });
+        let state = Arc::new(Mutex::new(
+            DriverState::open(factory, true, ResumePolicy::Auto, Duration::ZERO).unwrap(),
+        ));
         let shutdown = ShutdownSignal::new().unwrap();
         let server_shutdown = shutdown.clone();
         let server_pipe = pipe_name.clone();
+        let server_state = Arc::clone(&state);
 
         let server_thread = thread::spawn(move || {
-            run_server(&server_pipe, driver, true, server_shutdown).unwrap();
+            run_server_with_state(&server_pipe, server_state, server_shutdown).unwrap();
         });
 
         let stream = connect_test_pipe(&pipe_name);
@@ -201,6 +221,7 @@ mod tests {
             Response::Pong {
                 fan_count: 2,
                 mock_mode: true,
+                resume_policy: ResumePolicy::Auto,
                 ..
             }
         ));

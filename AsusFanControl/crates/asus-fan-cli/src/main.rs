@@ -7,7 +7,7 @@ use crate::service_mgr::{
     uninstall_service,
 };
 use asus_fan_protocol::{Request, Response, DEFAULT_PIPE_NAME, SERVICE_NAME};
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -103,6 +103,41 @@ impl Cli {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LegacyFlag {
+    GetFanSpeeds,
+    SetFanSpeeds,
+    GetFanCount,
+    GetFanSpeed,
+    SetFanSpeed,
+    GetCpuTemp,
+}
+
+fn legacy_flag_order(matches: &ArgMatches) -> Vec<LegacyFlag> {
+    let candidates = [
+        ("get_fan_speeds", LegacyFlag::GetFanSpeeds),
+        ("set_fan_speeds", LegacyFlag::SetFanSpeeds),
+        ("get_fan_count", LegacyFlag::GetFanCount),
+        ("get_fan_speed", LegacyFlag::GetFanSpeed),
+        ("set_fan_speed", LegacyFlag::SetFanSpeed),
+        ("get_cpu_temp", LegacyFlag::GetCpuTemp),
+    ];
+
+    let mut ordered = Vec::new();
+    for (id, flag) in candidates {
+        if let Some(mut indices) = matches.indices_of(id) {
+            if let Some(first_idx) = indices.next() {
+                // Only include flags actually present on command line (not default values).
+                if matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine) {
+                    ordered.push((first_idx, flag));
+                }
+            }
+        }
+    }
+    ordered.sort_by_key(|(idx, _)| *idx);
+    ordered.into_iter().map(|(_, flag)| flag).collect()
+}
+
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Show speeds (RPM) of all fans.
@@ -176,110 +211,115 @@ fn print_json<T: Serialize>(value: &T) {
     println!("{}", serde_json::to_string_pretty(value).unwrap());
 }
 
-fn run_legacy(cli: &Cli) -> Result<(), String> {
+fn run_legacy(cli: &Cli, order: &[LegacyFlag]) -> Result<(), String> {
     let mut client = PipeClient::connect(&cli.pipe).map_err(|e| e.to_string())?;
     let mut json_items = Vec::new();
 
-    if cli.get_fan_speeds {
-        match client.send(&Request::GetFanSpeeds).map_err(|e| e.to_string())? {
-            Response::FanSpeeds { rpms } => {
-                if cli.json {
-                    json_items.push(JsonItem::FanSpeeds { rpms });
-                } else {
-                    let joined = rpms
-                        .iter()
-                        .map(|r| r.to_string())
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    println!("Current fan speeds: {joined} RPM");
+    for flag in order {
+        match flag {
+            LegacyFlag::GetFanSpeeds => {
+                match client.send(&Request::GetFanSpeeds).map_err(|e| e.to_string())? {
+                    Response::FanSpeeds { rpms } => {
+                        if cli.json {
+                            json_items.push(JsonItem::FanSpeeds { rpms });
+                        } else {
+                            let joined = rpms
+                                .iter()
+                                .map(|r| r.to_string())
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            println!("Current fan speeds: {joined} RPM");
+                        }
+                    }
+                    _ => return Err("unexpected response for GetFanSpeeds".into()),
                 }
             }
-            _ => return Err("unexpected response for GetFanSpeeds".into()),
-        }
-    }
-
-    if let Some(percent) = cli.set_fan_speeds {
-        client
-            .send(&Request::SetFanSpeeds { percent })
-            .map_err(|e| e.to_string())?;
-        if cli.json {
-            json_items.push(JsonItem::SetFanSpeeds {
-                percent,
-                test_mode_off: percent == 0,
-            });
-        } else if percent == 0 {
-            println!("Test mode turned off");
-        } else {
-            println!("New fan speeds: {percent}%");
-        }
-    }
-
-    if let Some(ref fan_ids) = cli.get_fan_speed {
-        for &fan_index in fan_ids {
-            match client
-                .send(&Request::GetFanSpeed { fan_index })
-                .map_err(|e| e.to_string())?
-            {
-                Response::FanSpeed { fan_index, rpm } => {
+            LegacyFlag::SetFanSpeeds => {
+                if let Some(percent) = cli.set_fan_speeds {
+                    client
+                        .send(&Request::SetFanSpeeds { percent })
+                        .map_err(|e| e.to_string())?;
                     if cli.json {
-                        json_items.push(JsonItem::FanSpeed { fan_index, rpm });
+                        json_items.push(JsonItem::SetFanSpeeds {
+                            percent,
+                            test_mode_off: percent == 0,
+                        });
+                    } else if percent == 0 {
+                        println!("Test mode turned off");
                     } else {
-                        println!("Current fan speed for fan {fan_index}: {rpm} RPM");
+                        println!("New fan speeds: {percent}%");
                     }
                 }
-                _ => return Err("unexpected response for GetFanSpeed".into()),
             }
-        }
-    }
-
-    if cli.get_fan_count {
-        match client.send(&Request::GetFanCount).map_err(|e| e.to_string())? {
-            Response::FanCount { count } => {
-                if cli.json {
-                    json_items.push(JsonItem::FanCount { count });
-                } else {
-                    println!("Fan count: {count}");
+            LegacyFlag::GetFanSpeed => {
+                if let Some(ref fan_ids) = cli.get_fan_speed {
+                    for &fan_index in fan_ids {
+                        match client
+                            .send(&Request::GetFanSpeed { fan_index })
+                            .map_err(|e| e.to_string())?
+                        {
+                            Response::FanSpeed { fan_index, rpm } => {
+                                if cli.json {
+                                    json_items.push(JsonItem::FanSpeed { fan_index, rpm });
+                                } else {
+                                    println!("Current fan speed for fan {fan_index}: {rpm} RPM");
+                                }
+                            }
+                            _ => return Err("unexpected response for GetFanSpeed".into()),
+                        }
+                    }
                 }
             }
-            _ => return Err("unexpected response for GetFanCount".into()),
-        }
-    }
-
-    if let Some(ref settings) = cli.set_fan_speed {
-        for setting in settings {
-            client
-                .send(&Request::SetFanSpeed {
-                    fan_index: setting.fan_id,
-                    percent: setting.percent,
-                })
-                .map_err(|e| e.to_string())?;
-            if cli.json {
-                json_items.push(JsonItem::SetFanSpeed {
-                    fan_index: setting.fan_id,
-                    percent: setting.percent,
-                    test_mode_off: setting.percent == 0,
-                });
-            } else if setting.percent == 0 {
-                println!("Test mode turned off for fan {}", setting.fan_id);
-            } else {
-                println!(
-                    "New fan speed for fan {}: {}%",
-                    setting.fan_id, setting.percent
-                );
-            }
-        }
-    }
-
-    if cli.get_cpu_temp {
-        match client.send(&Request::GetCpuTemp).map_err(|e| e.to_string())? {
-            Response::CpuTemp { temp } => {
-                if cli.json {
-                    json_items.push(JsonItem::CpuTemp { temp });
-                } else {
-                    println!("Current CPU temp: {temp}");
+            LegacyFlag::GetFanCount => {
+                match client.send(&Request::GetFanCount).map_err(|e| e.to_string())? {
+                    Response::FanCount { count } => {
+                        if cli.json {
+                            json_items.push(JsonItem::FanCount { count });
+                        } else {
+                            println!("Fan count: {count}");
+                        }
+                    }
+                    _ => return Err("unexpected response for GetFanCount".into()),
                 }
             }
-            _ => return Err("unexpected response for GetCpuTemp".into()),
+            LegacyFlag::SetFanSpeed => {
+                if let Some(ref settings) = cli.set_fan_speed {
+                    for setting in settings {
+                        client
+                            .send(&Request::SetFanSpeed {
+                                fan_index: setting.fan_id,
+                                percent: setting.percent,
+                            })
+                            .map_err(|e| e.to_string())?;
+                        if cli.json {
+                            json_items.push(JsonItem::SetFanSpeed {
+                                fan_index: setting.fan_id,
+                                percent: setting.percent,
+                                test_mode_off: setting.percent == 0,
+                            });
+                        } else if setting.percent == 0 {
+                            println!("Test mode turned off for fan {}", setting.fan_id);
+                        } else {
+                            println!(
+                                "New fan speed for fan {}: {}%",
+                                setting.fan_id, setting.percent
+                            );
+                        }
+                    }
+                }
+            }
+            LegacyFlag::GetCpuTemp => {
+                match client.send(&Request::GetCpuTemp).map_err(|e| e.to_string())? {
+                    Response::CpuTemp { temp } => {
+                        if cli.json {
+                            json_items.push(JsonItem::CpuTemp { temp });
+                        } else {
+                            println!("Current CPU temp: {temp}");
+                        }
+                    }
+                    _ => return Err("unexpected response for GetCpuTemp".into()),
+                }
+            }
         }
     }
 
@@ -517,7 +557,8 @@ fn run_subcommand(cmd: Command, pipe: &str, json: bool) -> Result<(), String> {
 }
 
 fn main() {
-    let cli = Cli::parse();
+    let matches = Cli::command().get_matches();
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
 
     if cli.command.is_some() && cli.has_legacy_flags() {
         eprintln!("error: cannot mix subcommands with legacy flags");
@@ -526,7 +567,10 @@ fn main() {
 
     let result = match cli.command {
         Some(cmd) => run_subcommand(cmd, &cli.pipe, cli.json),
-        None if cli.has_legacy_flags() => run_legacy(&cli),
+        None if cli.has_legacy_flags() => {
+            let order = legacy_flag_order(&matches);
+            run_legacy(&cli, &order)
+        }
         None => {
             let _ = Cli::command().print_help();
             println!();
@@ -566,22 +610,29 @@ mod tests {
     }
 
     #[test]
-    fn parses_legacy_flags_in_combination() {
-        let cli = Cli::try_parse_from([
-            "asus-fan-cli",
-            "--get-fan-count",
-            "--get-fan-speeds",
-            "--get-fan-speed=0,1",
-            "--set-fan-speed=0:40,1:80",
-            "--set-fan-speeds=0",
-            "--get-cpu-temp",
-        ])
-        .unwrap();
+    fn parses_legacy_flags_in_exact_order() {
+        let matches = Cli::command()
+            .try_get_matches_from([
+                "asus-fan-cli",
+                "--set-fan-speed=0:40,1:80",
+                "--get-fan-speed=0,1",
+                "--get-fan-count",
+                "--get-cpu-temp",
+            ])
+            .unwrap();
+        let cli = Cli::from_arg_matches(&matches).unwrap();
+        let order = legacy_flag_order(&matches);
 
         assert!(cli.has_legacy_flags());
-        assert!(cli.get_fan_count);
-        assert!(cli.get_fan_speeds);
-        assert_eq!(cli.get_fan_speed, Some(vec![0, 1]));
+        assert_eq!(
+            order,
+            vec![
+                LegacyFlag::SetFanSpeed,
+                LegacyFlag::GetFanSpeed,
+                LegacyFlag::GetFanCount,
+                LegacyFlag::GetCpuTemp,
+            ]
+        );
         assert_eq!(
             cli.set_fan_speed,
             Some(vec![
@@ -595,8 +646,7 @@ mod tests {
                 },
             ])
         );
-        assert_eq!(cli.set_fan_speeds, Some(0));
-        assert!(cli.get_cpu_temp);
+        assert_eq!(cli.get_fan_speed, Some(vec![0, 1]));
     }
 
     #[test]

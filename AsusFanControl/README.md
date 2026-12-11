@@ -4,20 +4,16 @@ Rust port of `AsusFanControl` that eliminates the UAC + `PsExec` workaround by s
 
 ## Architecture
 
-- **`asus-fan-daemon`**: Runs as a Windows Service under `LocalSystem`, owns `AsusWinIO64.dll`, serializes hardware calls, automatically resets fans to auto mode (`0%`) on service stop/shutdown, and serves requests over `\\.\pipe\AsusFanControl` (local-only with `PIPE_REJECT_REMOTE_CLIENTS`, accessible to authenticated local users without UAC).
+- **`asus-fan-daemon`**: Runs as a Windows Service under `LocalSystem`, owns `AsusWinIO64.dll`, serializes hardware calls, serves requests over `\\.\pipe\AsusFanControl` (local-only with `PIPE_REJECT_REMOTE_CLIENTS`, accessible to authenticated local users without UAC), and protects fans across power transitions:
+  - **Startup:** Resets all fans to BIOS/EC auto mode (`0%`) to clear any stale state from crashes or Fast Startup.
+  - **Pre-sleep (`PBT_APMSUSPEND`):** Resets fans to auto mode synchronously before the system suspends.
+  - **Wake/Resume (`PBT_APMRESUME*`):** Always re-initializes `WinIoDriver` (`ShutdownWinIo()` -> `InitializeWinIo()`), pulses auto mode (`0%`), and defaults to staying in safe `auto` mode (or restores pre-sleep manual speeds if `--resume-policy restore` is configured).
+  - **Shutdown / Stop (`PRESHUTDOWN` / `STOP`):** Resets fans to auto mode (`0%`) before teardown.
 - **`asus-fan-cli`**: Normal-user CLI communicating with the daemon over the Named Pipe. Supports both legacy `AsusFanControl.exe` flags and modern subcommands.
 
 ## Build
 
-Ensure a full MinGW binutils `bin/` (such as `C:\msys64\ucrt64\bin`) is on `PATH` for `x86_64-pc-windows-gnu`. If `Documents\` is protected by Windows Controlled Folder Access, point `CARGO_TARGET_DIR` to `%TEMP%`:
-
-```powershell
-$env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
-$env:CARGO_TARGET_DIR = "$env:TEMP\afc_target"
-cargo build --release --workspace
-```
-
-Place `asus-fan-daemon.exe`, `asus-fan-cli.exe`, and `AsusWinIO64.dll` together in your installation directory (for example, `C:\Program Files\AsusFanControl\`).
+See [BUILD.md](./BUILD.md) for full build instructions, prerequisites, and troubleshooting.
 
 ## One-Time Service Installation (Elevated Terminal)
 
@@ -25,7 +21,13 @@ Place `asus-fan-daemon.exe`, `asus-fan-cli.exe`, and `AsusWinIO64.dll` together 
 .\asus-fan-cli.exe service install
 ```
 
-This registers `AsusFanControlService` running as `LocalSystem` (auto-start) and starts it immediately. Other service commands:
+This registers `AsusFanControlService` running as `LocalSystem` (auto-start, safe `--resume-policy auto` default) and starts it immediately. To opt into restoring fixed fan speeds after sleep/wake:
+
+```powershell
+.\asus-fan-cli.exe service install --resume-policy restore
+```
+
+Other service commands:
 
 ```powershell
 .\asus-fan-cli.exe service status

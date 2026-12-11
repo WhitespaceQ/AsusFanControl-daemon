@@ -7,15 +7,15 @@ Engineering guide for AI coding agents and contributors working in the `AsusFanC
 `AsusFanControl` is a Rust workspace that wraps the proprietary native Windows x64 DLL `AsusWinIO64.dll` (`AsusSystemAnalysis`) to read CPU temperature, query fan counts/RPMs, and control fan PWM duty cycles on ASUS laptops.
 
 Because the underlying WinIO kernel driver only accepts requests from `NT AUTHORITY\SYSTEM`, the workspace splits responsibilities into:
-- **`asus-fan-daemon`:** A Windows Service running as `LocalSystem` (`NT AUTHORITY\SYSTEM`) that loads `AsusWinIO64.dll`, serializes hardware calls, resets fans to auto mode on shutdown, and exposes a local-only Named Pipe (`\\.\pipe\AsusFanControl`).
+- **`asus-fan-daemon`:** A Windows Service running as `LocalSystem` (`NT AUTHORITY\SYSTEM`) that loads `AsusWinIO64.dll`, serializes hardware calls, handles power/shutdown transitions (`PRESHUTDOWN`, `POWER_EVENT` suspend/resume with driver re-init and safe `auto` resume default), and exposes a local-only Named Pipe (`\\.\pipe\AsusFanControl`).
 - **`asus-fan-cli`:** An unprivileged userspace CLI that talks to the daemon over the Named Pipe (no `PsExec` or daily UAC elevation needed).
 
 ### Workspace Layout
 
 - `Cargo.toml` / `Cargo.lock` — Rust workspace configuration.
-- `crates/asus-fan-protocol/` — Shared JSON-lines IPC `Request`/`Response` protocol, validation, and bounded framing.
+- `crates/asus-fan-protocol/` — Shared JSON-lines IPC `Request`/`Response` protocol, `ResumePolicy`, validation, and bounded framing.
 - `crates/asus-fan-driver/` — Safe `WinIoDriver` FFI wrapper via `libloading`, `FanDriver` trait, and `MockDriver`.
-- `crates/asus-fan-daemon/` — Windows Service (`LocalSystem`) + `--console`/`--mock` debug mode + SDDL-protected Named Pipe server.
+- `crates/asus-fan-daemon/` — Windows Service (`LocalSystem`, `POWER_EVENT` + `PRESHUTDOWN`) + `--console`/`--mock` debug mode + SDDL-protected Named Pipe server.
 - `crates/asus-fan-cli/` — Userspace CLI (`clap`) supporting both legacy flags and modern subcommands, `--json`, and `service` management.
 - `AsusWinIO64.dll` — Prebuilt native PE32+ (`x86_64`, machine `0x8664`) DLL required at runtime next to `asus-fan-daemon.exe`. **Do not delete or modify.**
 - `BUILD.md` / `README.md` / `GOALS.md` — Build, usage, and architecture documentation.
@@ -36,7 +36,11 @@ Because the underlying WinIO kernel driver only accepts requests from `NT AUTHOR
    - Functions such as `HealthyTable_SetFanIndex(index)` mutate driver-side state read/written by `HealthyTable_FanRPM()`, `HealthyTable_SetFanTestMode()`, and `HealthyTable_SetFanPwmDuty()`.
    - All calls into `WinIoDriver` are serialized via `&mut self` behind a `Mutex` in `asus-fan-daemon`.
 
-4. **Exact Native FFI Mapping (Microsoft x64 ABI):**
+4. **Power Transitions (`PRESHUTDOWN` & `POWER_EVENT`):**
+   - Note that `ServiceControlAccept::PRESHUTDOWN` and `ServiceControlAccept::SHUTDOWN` are **mutually exclusive** in Windows SCM; use `PRESHUTDOWN` (and still match `Preshutdown | Shutdown | Stop` in the handler).
+   - On `Suspend`, reset fans to auto mode (`0%`) synchronously before returning to SCM. On `Resume*`, always drop and re-initialize `WinIoDriver` (`ShutdownWinIo()` -> `InitializeWinIo()`) off the SCM callback thread, pulse auto mode (`0%`), and honor `ResumePolicy` (`auto` safe default).
+
+5. **Exact Native FFI Mapping (Microsoft x64 ABI):**
 
    | Symbol | Rust Signature (`extern "system"`) | Notes |
    |---|---|---|

@@ -1,0 +1,13 @@
+[package]
+name = "asus-fan-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+asus-fan-driver.workspace = true
+asus-fan-protocol.workspace = true
+clap.workspace = true
+thiserror.workspace = true
+windows-service.workspace = true
+windows-sys.workspace = true

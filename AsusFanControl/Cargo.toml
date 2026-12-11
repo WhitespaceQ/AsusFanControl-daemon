@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/asus-fan-protocol",
+    "crates/asus-fan-driver",
+    "crates/asus-fan-daemon",
+    "crates/asus-fan-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+asus-fan-protocol = { path = "crates/asus-fan-protocol" }
+asus-fan-driver = { path = "crates/asus-fan-driver" }
+clap = { version = "4", features = ["derive"] }
+libloading = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+windows-service = "0.8"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }

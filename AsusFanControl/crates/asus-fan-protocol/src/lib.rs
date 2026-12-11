@@ -1,0 +1,238 @@
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::io::{self, BufRead, Write};
+use thiserror::Error;
+
+pub const DEFAULT_PIPE_NAME: &str = r"\\.\pipe\AsusFanControl";
+pub const SERVICE_NAME: &str = "AsusFanControlService";
+pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Request {
+    Ping,
+    GetFanCount,
+    GetFanSpeed { fan_index: u8 },
+    GetFanSpeeds,
+    SetFanSpeed { fan_index: u8, percent: u8 },
+    SetFanSpeeds { percent: u8 },
+    GetCpuTemp,
+}
+
+impl Request {
+    pub fn validate(&self) -> Result<(), (ErrorCode, String)> {
+        match self {
+            Request::SetFanSpeed { percent, .. } | Request::SetFanSpeeds { percent } => {
+                if *percent > 100 {
+                    return Err((
+                        ErrorCode::InvalidArgument,
+                        format!("fan speed percent {percent} is out of range (must be 0..=100)"),
+                    ));
+                }
+            }
+            Request::Ping
+            | Request::GetFanCount
+            | Request::GetFanSpeed { .. }
+            | Request::GetFanSpeeds
+            | Request::GetCpuTemp => {}
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    InvalidArgument,
+    InvalidFanIndex,
+    DriverError,
+    InternalError,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Response {
+    Pong {
+        version: String,
+        fan_count: i32,
+        mock_mode: bool,
+    },
+    FanCount {
+        count: i32,
+    },
+    FanSpeed {
+        fan_index: u8,
+        rpm: i32,
+    },
+    FanSpeeds {
+        rpms: Vec<i32>,
+    },
+    Ok,
+    CpuTemp {
+        temp: u64,
+    },
+    Error {
+        code: ErrorCode,
+        message: String,
+    },
+}
+
+#[derive(Debug, Error)]
+pub enum ProtocolError {
+    #[error("I/O error: {0}")]
+    Io(#[from] io::Error),
+    #[error("JSON serialization error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("message exceeded maximum allowed size of {0} bytes")]
+    MessageTooLarge(usize),
+    #[error("unexpected EOF while reading message")]
+    UnexpectedEof,
+}
+
+pub fn write_message<W: Write, T: Serialize>(writer: &mut W, msg: &T) -> Result<(), ProtocolError> {
+    let mut line = serde_json::to_string(msg)?;
+    line.push('\n');
+    writer.write_all(line.as_bytes())?;
+    writer.flush()?;
+    Ok(())
+}
+
+pub fn read_message<R: BufRead, T: DeserializeOwned>(
+    reader: &mut R,
+) -> Result<Option<T>, ProtocolError> {
+    let mut buf = Vec::new();
+    let mut total = 0usize;
+
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            if total == 0 {
+                return Ok(None);
+            }
+            return Err(ProtocolError::UnexpectedEof);
+        }
+
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if total + take > MAX_MESSAGE_BYTES {
+                return Err(ProtocolError::MessageTooLarge(MAX_MESSAGE_BYTES));
+            }
+            buf.extend_from_slice(&available[..pos]);
+            reader.consume(take);
+            break;
+        } else {
+            let len = available.len();
+            if total + len > MAX_MESSAGE_BYTES {
+                return Err(ProtocolError::MessageTooLarge(MAX_MESSAGE_BYTES));
+            }
+            buf.extend_from_slice(available);
+            total += len;
+            reader.consume(len);
+        }
+    }
+
+    if buf.ends_with(b"\r") {
+        buf.pop();
+    }
+
+    let parsed = serde_json::from_slice(&buf)?;
+    Ok(Some(parsed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn roundtrip_requests_and_responses() {
+        let reqs = vec![
+            Request::Ping,
+            Request::GetFanCount,
+            Request::GetFanSpeed { fan_index: 1 },
+            Request::GetFanSpeeds,
+            Request::SetFanSpeed {
+                fan_index: 0,
+                percent: 75,
+            },
+            Request::SetFanSpeeds { percent: 0 },
+            Request::GetCpuTemp,
+        ];
+
+        let mut wire = Vec::new();
+        for req in &reqs {
+            write_message(&mut wire, req).unwrap();
+        }
+
+        let mut cursor = Cursor::new(wire);
+        let mut decoded = Vec::new();
+        while let Some(req) = read_message::<_, Request>(&mut cursor).unwrap() {
+            decoded.push(req);
+        }
+        assert_eq!(reqs, decoded);
+
+        let resps = vec![
+            Response::Pong {
+                version: "0.1.0".into(),
+                fan_count: 2,
+                mock_mode: true,
+            },
+            Response::FanCount { count: 2 },
+            Response::FanSpeed {
+                fan_index: 0,
+                rpm: 2400,
+            },
+            Response::FanSpeeds {
+                rpms: vec![2400, 2600],
+            },
+            Response::Ok,
+            Response::CpuTemp { temp: 54 },
+            Response::Error {
+                code: ErrorCode::InvalidFanIndex,
+                message: "bad fan".into(),
+            },
+        ];
+
+        let mut wire = Vec::new();
+        for resp in &resps {
+            write_message(&mut wire, resp).unwrap();
+        }
+
+        let mut cursor = Cursor::new(wire);
+        let mut decoded = Vec::new();
+        while let Some(resp) = read_message::<_, Response>(&mut cursor).unwrap() {
+            decoded.push(resp);
+        }
+        assert_eq!(resps, decoded);
+    }
+
+    #[test]
+    fn rejects_invalid_percent() {
+        assert!(Request::SetFanSpeed {
+            fan_index: 0,
+            percent: 100
+        }
+        .validate()
+        .is_ok());
+
+        let err = Request::SetFanSpeed {
+            fan_index: 0,
+            percent: 101,
+        }
+        .validate()
+        .unwrap_err();
+        assert_eq!(err.0, ErrorCode::InvalidArgument);
+
+        let err = Request::SetFanSpeeds { percent: 255 }
+            .validate()
+            .unwrap_err();
+        assert_eq!(err.0, ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn rejects_oversized_message() {
+        let huge = vec![b'a'; MAX_MESSAGE_BYTES + 10];
+        let mut cursor = Cursor::new(huge);
+        let err = read_message::<_, Request>(&mut cursor).unwrap_err();
+        assert!(matches!(err, ProtocolError::MessageTooLarge(_)));
+    }
+}

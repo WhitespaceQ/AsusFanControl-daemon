@@ -69,7 +69,7 @@ Create a deployment directory (for example `C:\Program Files\AsusFanControl\`) a
 
 1. `asus-fan-daemon.exe`
 2. `asus-fan-cli.exe`
-3. `AsusWinIO64.dll` (from the repository root)
+3. `AsusWinIO64.dll` v1.0.28.0, other version *might* works (sha256: `dac0a7765bbdd3b66ed9b1222bb7fa630b5abc195e5bce4758aa05ae880b2166`)
 
 > **Important:** `asus-fan-daemon.exe` resolves `AsusWinIO64.dll` from its own executable directory (because Windows Services run with `C:\Windows\System32` as their working directory). Keep `AsusWinIO64.dll` next to `asus-fan-daemon.exe`.
 

@@ -2,6 +2,10 @@
 
 Rust port of `AsusFanControl` that eliminates the UAC + `PsExec` workaround by splitting hardware access into a `LocalSystem` (`NT AUTHORITY\SYSTEM`) Windows Service daemon and an unprivileged userspace CLI.
 
+## Notice Before Use
+
+You need to source your own `AsusWinIO64.dll` either from the original Karmel0x\AsusFanControl repository or from your own installation.
+
 ## Architecture
 
 - **`asus-fan-daemon`**: Runs as a Windows Service under `LocalSystem`, owns `AsusWinIO64.dll`, serializes hardware calls, serves requests over `\\.\pipe\AsusFanControl` (local-only with `PIPE_REJECT_REMOTE_CLIENTS`, accessible to authenticated local users without UAC), and protects fans across power transitions:

@@ -6,7 +6,7 @@ use crate::service_mgr::{
     install_service, is_access_denied, query_service_state, start_service, stop_service,
     uninstall_service,
 };
-use asus_fan_protocol::{Request, Response, DEFAULT_PIPE_NAME, SERVICE_NAME};
+use asus_fan_protocol::{Request, Response, ResumePolicy, DEFAULT_PIPE_NAME, SERVICE_NAME};
 use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -127,7 +127,6 @@ fn legacy_flag_order(matches: &ArgMatches) -> Vec<LegacyFlag> {
     for (id, flag) in candidates {
         if let Some(mut indices) = matches.indices_of(id) {
             if let Some(first_idx) = indices.next() {
-                // Only include flags actually present on command line (not default values).
                 if matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine) {
                     ordered.push((first_idx, flag));
                 }
@@ -173,6 +172,9 @@ enum ServiceAction {
         /// Configure service to run in --mock mode (no AsusWinIO64.dll required).
         #[arg(long)]
         mock: bool,
+        /// Wake behavior after sleep/hibernation: `auto` (safe default) or `restore`.
+        #[arg(long, default_value = "auto")]
+        resume_policy: ResumePolicy,
         /// Install without starting the service immediately.
         #[arg(long)]
         no_start: bool,
@@ -204,6 +206,7 @@ enum JsonItem {
         version: String,
         fan_count: i32,
         mock_mode: bool,
+        resume_policy: ResumePolicy,
     },
 }
 
@@ -343,19 +346,21 @@ fn run_service_action(action: ServiceAction, pipe: &str, json: bool) -> Result<(
         ServiceAction::Install {
             daemon_path,
             mock,
+            resume_policy,
             no_start,
         } => {
-            let exe = install_service(daemon_path, mock, !no_start).map_err(map_err)?;
+            let exe = install_service(daemon_path, mock, resume_policy, !no_start).map_err(map_err)?;
             if json {
                 print_json(&serde_json::json!({
                     "service": SERVICE_NAME,
                     "installed": true,
                     "started": !no_start,
+                    "resume_policy": resume_policy,
                     "executable": exe,
                 }));
             } else {
                 println!(
-                    "Installed service `{SERVICE_NAME}` ({}) as LocalSystem{}",
+                    "Installed service `{SERVICE_NAME}` ({}) as LocalSystem (resume_policy={resume_policy}){}",
                     exe.display(),
                     if no_start { "" } else { " and started it." }
                 );
@@ -404,6 +409,10 @@ fn run_service_action(action: ServiceAction, pipe: &str, json: bool) -> Result<(
                     "service_error": svc_state.as_ref().err().map(|e| e.to_string()),
                     "pipe": pipe,
                     "daemon_reachable": ping.is_ok(),
+                    "resume_policy": match &ping {
+                        Ok(Response::Pong { resume_policy, .. }) => Some(*resume_policy),
+                        _ => None,
+                    },
                 }));
             } else {
                 match svc_state {
@@ -415,8 +424,9 @@ fn run_service_action(action: ServiceAction, pipe: &str, json: bool) -> Result<(
                         version,
                         fan_count,
                         mock_mode,
+                        resume_policy,
                     }) => println!(
-                        "Daemon pipe `{pipe}` reachable (v{version}, fans={fan_count}, mock={mock_mode})"
+                        "Daemon pipe `{pipe}` reachable (v{version}, fans={fan_count}, mock={mock_mode}, resume_policy={resume_policy})"
                     ),
                     Ok(_) => println!("Daemon pipe `{pipe}` reachable"),
                     Err(e) => println!("Daemon pipe `{pipe}` unreachable: {e}"),
@@ -536,16 +546,18 @@ fn run_subcommand(cmd: Command, pipe: &str, json: bool) -> Result<(), String> {
                 version,
                 fan_count,
                 mock_mode,
+                resume_policy,
             } => {
                 if json {
                     print_json(&JsonItem::DaemonStatus {
                         version,
                         fan_count,
                         mock_mode,
+                        resume_policy,
                     });
                 } else {
                     println!(
-                        "Daemon running on `{pipe}` (v{version}, fan_count={fan_count}, mock={mock_mode})"
+                        "Daemon running on `{pipe}` (v{version}, fan_count={fan_count}, mock={mock_mode}, resume_policy={resume_policy})"
                     );
                 }
             }
@@ -650,7 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_modern_subcommands() {
+    fn parses_modern_subcommands_and_resume_policy() {
         let cli = Cli::try_parse_from(["asus-fan-cli", "--json", "set", "65", "0", "1"]).unwrap();
         assert!(cli.json);
         assert!(!cli.has_legacy_flags());
@@ -662,11 +674,35 @@ mod tests {
             }) if fan_ids == &[0, 1]
         ));
 
-        let svc = Cli::try_parse_from(["asus-fan-cli", "service", "install", "--mock"]).unwrap();
+        let svc_default = Cli::try_parse_from(["asus-fan-cli", "service", "install"]).unwrap();
         assert!(matches!(
-            svc.command,
+            svc_default.command,
             Some(Command::Service {
-                action: ServiceAction::Install { mock: true, .. }
+                action: ServiceAction::Install {
+                    mock: false,
+                    resume_policy: ResumePolicy::Auto,
+                    ..
+                }
+            })
+        ));
+
+        let svc_restore = Cli::try_parse_from([
+            "asus-fan-cli",
+            "service",
+            "install",
+            "--mock",
+            "--resume-policy",
+            "restore",
+        ])
+        .unwrap();
+        assert!(matches!(
+            svc_restore.command,
+            Some(Command::Service {
+                action: ServiceAction::Install {
+                    mock: true,
+                    resume_policy: ResumePolicy::Restore,
+                    ..
+                }
             })
         ));
     }

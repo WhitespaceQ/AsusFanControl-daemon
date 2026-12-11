@@ -1,4 +1,4 @@
-use asus_fan_protocol::SERVICE_NAME;
+use asus_fan_protocol::{ResumePolicy, SERVICE_NAME};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -48,6 +48,7 @@ pub fn default_daemon_path() -> Result<PathBuf, ServiceMgrError> {
 pub fn install_service(
     daemon_path: Option<PathBuf>,
     mock: bool,
+    resume_policy: ResumePolicy,
     start_after_install: bool,
 ) -> Result<PathBuf, ServiceMgrError> {
     let exe_path = match daemon_path {
@@ -74,6 +75,10 @@ pub fn install_service(
     if mock {
         launch_arguments.push(OsString::from("--mock"));
     }
+    if resume_policy == ResumePolicy::Restore {
+        launch_arguments.push(OsString::from("--resume-policy"));
+        launch_arguments.push(OsString::from("restore"));
+    }
 
     let service_info = ServiceInfo {
         name: OsString::from(SERVICE_NAME),
@@ -93,6 +98,7 @@ pub fn install_service(
         ServiceAccess::CHANGE_CONFIG | ServiceAccess::START | ServiceAccess::QUERY_STATUS,
     )?;
     service.set_description(SERVICE_DESCRIPTION)?;
+    let _ = service.set_preshutdown_timeout(Duration::from_secs(5));
 
     if start_after_install {
         service.start(&[] as &[&str])?;

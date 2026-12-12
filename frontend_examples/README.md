@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This folder contains a minimal reference implementation for talking to AsusFanControl-daemon over its local Windows named pipe (\\.\pipe\AsusFanControl) via newline-delimited JSON (NDJSON), alongside a Python and Tkinter client replicating the original AsusFanControl (by @Karmel0x) with only the standard library.
+This folder contains a minimal reference implementation for talking to AsusFanControl-daemon over its local Windows named pipe (\\.\pipe\AsusFanControl) via newline-delimited JSON (NDJSON), alongside a Python and Tkinter client replicating the original AsusFanControl (by [@Karmel0x](https://github.com/Karmel0x/AsusFanControl/)) with only the standard library.
 
 It illustrates the core transport and framing mechanics required by the wire specification:
 

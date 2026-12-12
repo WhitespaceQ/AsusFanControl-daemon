@@ -39,8 +39,9 @@ import math
 import os
 import sys
 import tkinter as tk
+from collections.abc import Callable
 from tkinter import messagebox
-from typing import Any, Callable
+from typing import Any
 
 # ----------------------------------------------------------------------
 # Wire Protocol Constants & Exceptions
@@ -246,7 +247,7 @@ class WindowsTrackbar(tk.Canvas):
         return val == self.min_val or (self.min_active_val <= val <= self.max_val)
 
     def set_value(self, val: int, notify_change: bool = False) -> bool:
-        clamped = max(self.min_val, min(self.max_val, int(round(val))))
+        clamped = max(self.min_val, min(self.max_val, val))
         if not self.is_allowed(clamped):
             if notify_change and self.on_refused is not None:
                 self.on_refused(clamped)
@@ -283,7 +284,7 @@ class WindowsTrackbar(tk.Canvas):
         if x1 <= x0:
             return self.min_val
         ratio = max(0.0, min(1.0, (x - x0) / (x1 - x0)))
-        return int(round(self.min_val + ratio * (self.max_val - self.min_val)))
+        return round(self.min_val + ratio * (self.max_val - self.min_val))
 
     def _on_enter(self, _event: tk.Event) -> None:
         self._hovered = True
@@ -741,7 +742,6 @@ class AsusFanControlApp:
             try:
                 # Run pre-destruction commands here while widgets and client are active
                 self.client.set_fan_speeds(0)
-                self.client.close()
             finally:
                 self.root.destroy()
 

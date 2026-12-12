@@ -49,9 +49,9 @@ asus-fan-cli status
 asus-fan-cli count
 asus-fan-cli temp
 asus-fan-cli speeds
-asus-fan-cli get 0 1
+asus-fan-cli get 0 1 
 asus-fan-cli set 75           # set all fans to 75%
-asus-fan-cli set 60 0         # set fan 0 to 60%
+asus-fan-cli set 60 0 1       # set fan 0 and 1 to 60%
 asus-fan-cli set 0            # turn off manual test mode (auto)
 asus-fan-cli --json speeds    # JSON output
 ```

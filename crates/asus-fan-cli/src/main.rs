@@ -48,6 +48,49 @@ fn parse_percent(s: &str) -> Result<u8, String> {
     Ok(p)
 }
 
+/// Default minimum safe manual fan speed (percent) used when `ASUS_FAN_MIN_SAFE_PCT` is not set.
+const DEFAULT_MIN_SAFE_PERCENT: u8 = 40;
+
+/// Minimum safe manual fan speed (percent) enforced by this CLI.
+/// Modify via `ASUS_FAN_MIN_SAFE_PCT=30 cargo build --release`.
+const MIN_SAFE_PERCENT: u8 = parse_min_safe_percent(option_env!("ASUS_FAN_MIN_SAFE_PCT"));
+
+const fn parse_min_safe_percent(raw: Option<&str>) -> u8 {
+    let bytes = match raw {
+        Some(value) => value.as_bytes(),
+        None => return DEFAULT_MIN_SAFE_PERCENT,
+    };
+    if bytes.is_empty() {
+        panic!("ASUS_FAN_MIN_SAFE_PCT must not be empty (expected an integer in 0..=100)");
+    }
+    let mut value: u32 = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < b'0' || b > b'9' {
+            panic!("ASUS_FAN_MIN_SAFE_PCT must contain only ASCII digits (expected an integer in 0..=100)");
+        }
+        value = value * 10 + (b - b'0') as u32;
+        if value > 100 {
+            panic!("ASUS_FAN_MIN_SAFE_PCT is out of range (expected an integer in 0..=100)");
+        }
+        i += 1;
+    }
+    value as u8
+}
+
+/// Rejects non-zero manual fan speeds below `min_safe` unless `allow_unsafe` is set.
+fn check_manual_percent(percent: u8, min_safe: u8, allow_unsafe: bool) -> Result<(), String> {
+    if percent != 0 && percent < min_safe && !allow_unsafe {
+        return Err(format!(
+            "requested fan speed {percent}% is below the minimum safe threshold of {min_safe}%; \
+             non-zero values below {min_safe}% require --allow-unsafe-value \
+             (use 0 to reset fan control to automatic mode)"
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "asus-fan-cli",
@@ -62,6 +105,16 @@ struct Cli {
     /// Output results as JSON.
     #[arg(long, global = true)]
     json: bool,
+
+    /// Allow non-zero fan speeds below the minimum safe threshold.
+    #[arg(
+        long,
+        global = true,
+        help = format!(
+            "Allow non-zero fan speeds below the minimum safe threshold ({MIN_SAFE_PERCENT}%)."
+        )
+    )]
+    allow_unsafe_value: bool,
 
     // --- Legacy flags matching original AsusFanControl.exe ---
     /// [Legacy] Print speeds for all fans.
@@ -100,6 +153,24 @@ impl Cli {
             || self.get_fan_speed.is_some()
             || self.set_fan_speed.is_some()
             || self.get_cpu_temp
+    }
+
+    /// Validates every requested manual fan speed (subcommand and legacy flags) against
+    /// `min_safe` before any request is sent, so a rejected invocation changes nothing.
+    fn check_fan_speed_safety(&self, min_safe: u8) -> Result<(), String> {
+        let allow = self.allow_unsafe_value;
+        if let Some(percent) = self.set_fan_speeds {
+            check_manual_percent(percent, min_safe, allow)?;
+        }
+        if let Some(settings) = &self.set_fan_speed {
+            for setting in settings {
+                check_manual_percent(setting.percent, min_safe, allow)?;
+            }
+        }
+        if let Some(Command::Set { percent, .. }) = &self.command {
+            check_manual_percent(*percent, min_safe, allow)?;
+        }
+        Ok(())
     }
 }
 
@@ -577,6 +648,11 @@ fn main() {
         std::process::exit(2);
     }
 
+    if let Err(err) = cli.check_fan_speed_safety(MIN_SAFE_PERCENT) {
+        eprintln!("error: {err}");
+        std::process::exit(2);
+    }
+
     let result = match cli.command {
         Some(cmd) => run_subcommand(cmd, &cli.pipe, cli.json),
         None if cli.has_legacy_flags() => {
@@ -659,6 +735,95 @@ mod tests {
             ])
         );
         assert_eq!(cli.get_fan_speed, Some(vec![0, 1]));
+    }
+
+    fn safety(args: &[&str], min_safe: u8) -> Result<(), String> {
+        let mut argv = vec!["asus-fan-cli"];
+        argv.extend_from_slice(args);
+        Cli::try_parse_from(argv)
+            .unwrap()
+            .check_fan_speed_safety(min_safe)
+    }
+
+    #[test]
+    fn auto_reset_never_needs_the_override_flag() {
+        assert!(safety(&["set", "0"], 40).is_ok());
+        assert!(safety(&["set", "0", "0", "1"], 40).is_ok());
+        assert!(safety(&["set", "0"], 100).is_ok());
+        assert!(safety(&["--set-fan-speeds=0"], 40).is_ok());
+        assert!(safety(&["--set-fan-speed=0:0,1:0"], 40).is_ok());
+    }
+
+    #[test]
+    fn rejects_unsafe_manual_values_without_flag() {
+        for pct in ["1", "20", "39"] {
+            let err = safety(&["set", pct], 40).unwrap_err();
+            assert!(err.contains("--allow-unsafe-value"), "{err}");
+            assert!(err.contains(&format!("{MIN_SAFE_PERCENT}%")), "{err}");
+        }
+        assert!(safety(&["set", "20", "0", "1"], 40).is_err());
+        assert!(safety(&["--set-fan-speeds=20"], 40).is_err());
+        assert!(safety(&["--set-fan-speed=0:80,1:20"], 40).is_err());
+    }
+
+    #[test]
+    fn accepts_values_at_or_above_threshold() {
+        for pct in ["40", "50", "100"] {
+            assert!(safety(&["set", pct], 40).is_ok());
+        }
+        assert!(safety(&["set", "50", "0", "1"], 40).is_ok());
+        assert!(safety(&["--set-fan-speeds=40"], 40).is_ok());
+        assert!(safety(&["--set-fan-speed=0:40,1:100"], 40).is_ok());
+    }
+
+    #[test]
+    fn override_flag_allows_unsafe_values_in_any_position() {
+        assert!(safety(&["set", "20", "--allow-unsafe-value"], 40).is_ok());
+        assert!(safety(&["--allow-unsafe-value", "set", "20"], 40).is_ok());
+        assert!(safety(&["set", "20", "0", "1", "--allow-unsafe-value"], 40).is_ok());
+        assert!(safety(&["--set-fan-speeds=20", "--allow-unsafe-value"], 40).is_ok());
+        assert!(safety(&["--set-fan-speed=0:20,1:5", "--allow-unsafe-value"], 40).is_ok());
+    }
+
+    #[test]
+    fn custom_threshold_is_honoured() {
+        assert!(safety(&["set", "59"], 60).is_err());
+        assert!(safety(&["set", "60"], 60).is_ok());
+        assert!(safety(&["set", "1"], 0).is_ok());
+        assert!(safety(&["set", "1"], 1).is_ok());
+        assert!(safety(&["set", "0"], 60).is_ok());
+    }
+
+    #[test]
+    fn build_time_threshold_parser_accepts_valid_values() {
+        assert_eq!(parse_min_safe_percent(None), 40);
+        assert_eq!(parse_min_safe_percent(Some("0")), 0);
+        assert_eq!(parse_min_safe_percent(Some("35")), 35);
+        assert_eq!(parse_min_safe_percent(Some("100")), 100);
+    }
+
+    #[test]
+    fn build_time_threshold_parser_rejects_malformed_values() {
+        for bad in [
+            "", "101", "1000", "abc", "-1", "+5", "4 0", " 40", "40 ", "4.5", "99999999999",
+        ] {
+            let result = std::panic::catch_unwind(|| parse_min_safe_percent(Some(bad)));
+            assert!(result.is_err(), "expected `{bad}` to be rejected");
+        }
+    }
+
+    #[test]
+    fn help_documents_override_auto_reset_and_threshold() {
+        let root = Cli::command().render_long_help().to_string();
+        assert!(root.contains("--allow-unsafe-value"), "{root}");
+        assert!(root.contains(&format!("{MIN_SAFE_PERCENT}%")), "{root}");
+
+        let set_help = Cli::command()
+            .try_get_matches_from(["asus-fan-cli", "set", "--help"])
+            .unwrap_err()
+            .to_string();
+        assert!(set_help.contains("--allow-unsafe-value"), "{set_help}");
+        assert!(set_help.contains(&format!("{MIN_SAFE_PERCENT}%")), "{set_help}");
     }
 
     #[test]

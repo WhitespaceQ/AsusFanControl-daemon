@@ -479,6 +479,8 @@ class AsusFanControlApp:
         self.root = root
         self.client = client
 
+        self.root.protocol("WM_DELETE_WINDOW", self._on_exit)
+
         self.root.title("Asus Fan Control")
         self.root.configure(bg=self.BG_COLOR)
         self.root.resizable(False, False)
@@ -734,6 +736,14 @@ class AsusFanControlApp:
             self.refresh_rpm()
         if not self._closing:
             self.refresh_cpu_temp()
+
+    def _on_exit(self) -> None:
+            try:
+                # Run pre-destruction commands here while widgets and client are active
+                self.client.set_fan_speeds(0)
+                self.client.close()
+            finally:
+                self.root.destroy()
 
 
 def main() -> int:

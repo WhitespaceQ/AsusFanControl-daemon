@@ -1,4 +1,4 @@
-use crate::pipe::{accept_client, PipeStream, ShutdownSignal};
+use crate::pipe::{PipeListener, PipeStream, ShutdownSignal};
 use asus_fan_driver::{DriverError, FanDriver};
 use asus_fan_protocol::{read_message, write_message, ErrorCode, Request, Response, ResumePolicy};
 use std::collections::BTreeMap;
@@ -304,11 +304,15 @@ fn serve_client(stream: PipeStream, state: Arc<Mutex<DriverState>>) {
             }
             Ok(None) => break,
             Err(e) => {
-                let err_resp = Response::Error {
-                    code: ErrorCode::InvalidArgument,
-                    message: format!("invalid request: {e}"),
-                };
-                let _ = write_message(reader.get_mut(), &err_resp);
+                eprintln!("client read error, closing connection: {e:?}");
+                // After an idle or frame timeout the pipe is closed without a reply frame.
+                if !reader.get_ref().timed_out() {
+                    let err_resp = Response::Error {
+                        code: ErrorCode::InvalidArgument,
+                        message: format!("invalid request: {e}"),
+                    };
+                    let _ = write_message(reader.get_mut(), &err_resp);
+                }
                 break;
             }
         }
@@ -321,14 +325,20 @@ pub fn run_server_with_state(
     shutdown: ShutdownSignal,
 ) -> std::io::Result<()> {
     let mut workers = Vec::new();
+    // Keeps a replacement pipe instance listening while clients are connected, up to `DEFAULT_MAX_CLIENTS`
+    let mut listener = PipeListener::new(pipe_name, shutdown.clone());
 
     loop {
-        match accept_client(pipe_name, &shutdown) {
-            Ok(Some(stream)) => {
+        match listener.accept() {
+            Ok(Some((stream, permit))) => {
                 // Reap finished worker handles so long-running daemon stays bounded.
                 workers.retain(|h: &thread::JoinHandle<()>| !h.is_finished());
                 let state_cloned = Arc::clone(&state);
-                workers.push(thread::spawn(move || serve_client(stream, state_cloned)));
+                workers.push(thread::spawn(move || {
+                    // The permit frees this client's capacity slot when the thread ends.
+                    let _permit = permit;
+                    serve_client(stream, state_cloned)
+                }));
             }
             Ok(None) => {
                 // Shutdown event signaled.

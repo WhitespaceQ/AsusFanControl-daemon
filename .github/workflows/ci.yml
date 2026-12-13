@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Run Clippy
+        env:
+          CARGO_BUILD_WARNINGS: deny
+        run: cargo clippy --workspace --all-targets --all-features
+
+      - name: Build release binaries
+        run: cargo build --release --workspace
+
+      - name: Package release binaries and SHA-256 sidecar
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $distDir = (New-Item -ItemType Directory -Force -Path "dist").FullName
+
+          $bins = @(
+            "target/release/asus-fan-cli.exe",
+            "target/release/asus-fan-daemon.exe"
+          )
+          foreach ($b in $bins) {
+            if (-not (Test-Path -LiteralPath $b -PathType Leaf)) {
+              throw "Missing release binary: $b"
+            }
+          }
+
+          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          $zipName = "AsusFanControl-daemon-$shortSha-windows-x64.zip"
+          $zipPath = Join-Path $distDir $zipName
+
+          Compress-Archive -LiteralPath $bins -DestinationPath $zipPath -CompressionLevel Optimal -Force
+
+          $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText("$zipPath.sha256", "$hash *$zipName`n")
+
+      - name: Upload CI build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: AsusFanControl-daemon-${{ github.sha }}-windows-x64
+          path: dist/*
+          retention-days: 7

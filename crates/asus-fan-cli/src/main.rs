@@ -97,20 +97,14 @@ const fn parse_min_safe_percent(raw: Option<&str>) -> u8 {
         Some(value) => value.as_bytes(),
         None => return DEFAULT_MIN_SAFE_PERCENT,
     };
-    if bytes.is_empty() {
-        panic!("ASUS_FAN_MIN_SAFE_PCT must not be empty (expected an integer in 0..=100)");
-    }
+    assert!(!bytes.is_empty(), "ASUS_FAN_MIN_SAFE_PCT must not be empty (expected an integer in 0..=100)");
     let mut value: u32 = 0;
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
-        if b < b'0' || b > b'9' {
-            panic!("ASUS_FAN_MIN_SAFE_PCT must contain only ASCII digits (expected an integer in 0..=100)");
-        }
+        assert!(!(b < b'0' || b > b'9'), "ASUS_FAN_MIN_SAFE_PCT must contain only ASCII digits (expected an integer in 0..=100)");
         value = value * 10 + (b - b'0') as u32;
-        if value > 100 {
-            panic!("ASUS_FAN_MIN_SAFE_PCT is out of range (expected an integer in 0..=100)");
-        }
+        assert!(value <= 100, "ASUS_FAN_MIN_SAFE_PCT is out of range (expected an integer in 0..=100)");
         i += 1;
     }
     value as u8
@@ -303,7 +297,7 @@ enum CurveAction {
 
 #[derive(Debug, Subcommand)]
 enum ServiceAction {
-    /// Install AsusFanControlService running as LocalSystem (requires Administrator).
+    /// Install `AsusFanControlService` running as `LocalSystem` (requires Administrator).
     Install {
         /// Path to asus-fan-daemon.exe (defaults to alongside asus-fan-cli.exe).
         #[arg(long)]
@@ -318,11 +312,11 @@ enum ServiceAction {
         #[arg(long)]
         no_start: bool,
     },
-    /// Stop and uninstall AsusFanControlService (requires Administrator).
+    /// Stop and uninstall `AsusFanControlService` (requires Administrator).
     Uninstall,
-    /// Start AsusFanControlService (requires Administrator).
+    /// Start `AsusFanControlService` (requires Administrator).
     Start,
-    /// Stop AsusFanControlService (requires Administrator).
+    /// Stop `AsusFanControlService` (requires Administrator).
     Stop,
     /// Query Windows service state and daemon pipe reachability.
     Status,
@@ -396,7 +390,7 @@ fn run_legacy(cli: &Cli, order: &[LegacyFlag]) -> Result<(), String> {
                         } else {
                             let joined = rpms
                                 .iter()
-                                .map(|r| r.to_string())
+                                .map(std::string::ToString::to_string)
                                 .collect::<Vec<_>>()
                                 .join(" ");
                             println!("Current fan speeds: {joined} RPM");
@@ -581,7 +575,7 @@ fn run_service_action(action: ServiceAction, pipe: &str, json: bool) -> Result<(
                 print_json(&serde_json::json!({
                     "service": SERVICE_NAME,
                     "service_state": svc_state.as_ref().ok(),
-                    "service_error": svc_state.as_ref().err().map(|e| e.to_string()),
+                    "service_error": svc_state.as_ref().err().map(std::string::ToString::to_string),
                     "pipe": pipe,
                     "daemon_reachable": ping.is_ok(),
                     "resume_policy": match &ping {
@@ -629,7 +623,7 @@ fn run_subcommand(cmd: Command, pipe: &str, json: bool) -> Result<(), String> {
                 } else {
                     let joined = rpms
                         .iter()
-                        .map(|r| r.to_string())
+                        .map(std::string::ToString::to_string)
                         .collect::<Vec<_>>()
                         .join(" ");
                     println!("Current fan speeds: {joined} RPM");

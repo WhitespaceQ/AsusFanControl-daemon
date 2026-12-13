@@ -25,7 +25,7 @@ impl SecurityDescriptorGuard {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 wide.as_ptr(),
                 SDDL_REVISION_1,
-                &mut sd,
+                &raw mut sd,
                 ptr::null_mut(),
             )
         };

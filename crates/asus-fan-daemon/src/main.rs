@@ -179,7 +179,7 @@ mod tests {
                 )
             };
             if handle != INVALID_HANDLE_VALUE {
-                return unsafe { File::from_raw_handle(handle as _) };
+                return unsafe { File::from_raw_handle(handle.cast()) };
             }
             let err = unsafe { GetLastError() };
             if err == ERROR_PIPE_BUSY {

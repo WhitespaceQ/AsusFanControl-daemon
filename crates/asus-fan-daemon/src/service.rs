@@ -72,7 +72,7 @@ fn run_service_inner() -> Result<(), Box<dyn std::error::Error>> {
                         match param {
                             PowerEventParam::Suspend => {
                                 // Reset fans to auto synchronously before OS completes suspend.
-                                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                                let mut guard = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                                 guard.on_suspend();
                             }
                             PowerEventParam::ResumeAutomatic
@@ -82,7 +82,7 @@ fn run_service_inner() -> Result<(), Box<dyn std::error::Error>> {
                                 let state_cloned = Arc::clone(state);
                                 thread::spawn(move || {
                                     let mut guard =
-                                        state_cloned.lock().unwrap_or_else(|e| e.into_inner());
+                                        state_cloned.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                                     guard.on_resume();
                                 });
                             }

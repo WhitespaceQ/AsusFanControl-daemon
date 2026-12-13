@@ -36,7 +36,7 @@ const DEFAULT_CURVE: ([u8; 8], [u8; 8]) = (
 );
 
 pub fn ensure_default_curves(fan_count: i32) {
-    let mut guard = FAN_CURVES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = FAN_CURVES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let curves = guard.get_or_insert_with(BTreeMap::new);
     let (temps, percents) = DEFAULT_CURVE;
     for fan_index in 0..fan_count.clamp(0, i32::from(u8::MAX)) as u8 {
@@ -55,7 +55,7 @@ pub fn is_curve_zeroed(temps: &[u8; 8], percents: &[u8; 8]) -> bool {
 pub fn get_curve(fan_index: u8) -> Option<([u8; 8], [u8; 8])> {
     FAN_CURVES
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
         .and_then(|curves| curves.get(&fan_index).map(|c| (c.temps, c.percents)))
 }
@@ -64,7 +64,7 @@ pub fn set_curve(fan_index: u8, temps: [u8; 8], percents: [u8; 8]) {
     let enabled = !is_curve_zeroed(&temps, &percents);
     FAN_CURVES
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get_or_insert_with(BTreeMap::new)
         .insert(
             fan_index,
@@ -77,7 +77,7 @@ pub fn set_curve(fan_index: u8, temps: [u8; 8], percents: [u8; 8]) {
 }
 
 pub fn set_curve_enabled(fan_index: u8, enabled: bool) -> Result<(), String> {
-    let mut guard = FAN_CURVES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = FAN_CURVES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if !enabled {
         if let Some(curves) = guard.as_mut() {
             if let Some(entry) = curves.get_mut(&fan_index) {
@@ -101,7 +101,7 @@ pub fn set_curve_enabled(fan_index: u8, enabled: bool) -> Result<(), String> {
 }
 
 pub fn disable_curve(fan_index: u8) -> bool {
-    let mut guard = FAN_CURVES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = FAN_CURVES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(entry) = guard.as_mut().and_then(|curves| curves.get_mut(&fan_index)) {
         if entry.enabled {
             entry.enabled = false;
@@ -112,7 +112,7 @@ pub fn disable_curve(fan_index: u8) -> bool {
 }
 
 pub fn disable_all_curves() -> bool {
-    let mut guard = FAN_CURVES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = FAN_CURVES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut any_disabled = false;
     if let Some(curves) = guard.as_mut() {
         for entry in curves.values_mut() {
@@ -128,9 +128,9 @@ pub fn disable_all_curves() -> bool {
 pub fn snapshot_curves() -> Vec<FanCurveSnapshot> {
     FAN_CURVES
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
-        .map(|curves| {
+        .map_or_default(|curves| {
             curves
                 .iter()
                 .filter(|(_, c)| c.enabled)
@@ -141,12 +141,11 @@ pub fn snapshot_curves() -> Vec<FanCurveSnapshot> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 impl CurveState {
     pub fn evaluate(&mut self, temp_c: u64, temps: &[u8; 8], percents: &[u8; 8]) -> u8 {
-        let t = temp_c.min(u8::MAX as u64) as u8;
+        let t = temp_c.min(u64::from(u8::MAX)) as u8;
         let effective_temp = match self.held_temp {
             None => t,
             Some(prev) if t > prev => t,
@@ -160,7 +159,7 @@ impl CurveState {
 
 /// Piecewise-linear interpolation across an 8-point temperature-to-duty curve.
 pub fn evaluate_curve(temp_c: u64, temps: &[u8; 8], percents: &[u8; 8]) -> u8 {
-    let t = temp_c.min(u8::MAX as u64) as u8;
+    let t = temp_c.min(u64::from(u8::MAX)) as u8;
     if t <= temps[0] {
         return percents[0];
     }
@@ -188,7 +187,7 @@ pub fn spawn_curve_loop(state: Arc<Mutex<DriverState>>, stop: Arc<AtomicBool>) -
     thread::spawn(move || {
         while !stop.load(Ordering::Acquire) {
             {
-                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                let mut guard = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.apply_curves_tick();
             }
 

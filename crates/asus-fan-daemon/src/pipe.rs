@@ -149,7 +149,7 @@ impl PipeStream {
         let wait = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout_ms) };
         if wait == WAIT_OBJECT_0 {
             let mut transferred = 0u32;
-            let ok = unsafe { GetOverlappedResult(self.handle, ov, &mut transferred, 0) };
+            let ok = unsafe { GetOverlappedResult(self.handle, ov, &raw mut transferred, 0) };
             if ok == 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -158,7 +158,7 @@ impl PipeStream {
             unsafe {
                 CancelIoEx(self.handle, ov);
                 let mut dummy = 0u32;
-                let _ = GetOverlappedResult(self.handle, ov, &mut dummy, 1);
+                let _ = GetOverlappedResult(self.handle, ov, &raw mut dummy, 1);
             }
             Err(io::Error::new(
                 io::ErrorKind::Interrupted,
@@ -168,7 +168,7 @@ impl PipeStream {
             let mut transferred = 0u32;
             let completed = unsafe {
                 CancelIoEx(self.handle, ov);
-                GetOverlappedResult(self.handle, ov, &mut transferred, 1)
+                GetOverlappedResult(self.handle, ov, &raw mut transferred, 1)
             };
             if completed != 0 && transferred > 0 {
                 return Ok(transferred);
@@ -197,7 +197,7 @@ impl Read for PipeStream {
             Some(started) => frame.saturating_sub(started.elapsed()),
         };
         if !wait.is_zero() {
-            let wait_ms = wait.as_millis().clamp(1, (INFINITE - 1) as u128) as u32;
+            let wait_ms = wait.as_millis().clamp(1, u128::from(INFINITE - 1)) as u32;
             match self.read_timeout(buf, wait_ms) {
                 Ok(n) => {
                     self.track_frames(&buf[..n]);
@@ -228,8 +228,8 @@ impl PipeStream {
                 self.handle,
                 buf.as_mut_ptr(),
                 to_read,
-                &mut bytes_read,
-                &mut ov,
+                &raw mut bytes_read,
+                &raw mut ov,
             )
         };
 
@@ -260,7 +260,7 @@ impl Write for PipeStream {
         ov.hEvent = self.io_event;
 
         let mut written = 0u32;
-        let ok = unsafe { WriteFile(self.handle, buf.as_ptr(), to_write, &mut written, &mut ov) };
+        let ok = unsafe { WriteFile(self.handle, buf.as_ptr(), to_write, &raw mut written, &raw mut ov) };
 
         if ok != 0 {
             return Ok(written as usize);
@@ -314,7 +314,7 @@ pub fn create_pipe_instance(pipe_name: &str, sddl: &str) -> io::Result<HANDLE> {
             64 * 1024,
             64 * 1024,
             0,
-            &sa,
+            &raw const sa,
         )
     };
 
@@ -346,7 +346,7 @@ fn connect_instance_overlapped(
     let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
     ov.hEvent = io_event;
 
-    let ok = unsafe { ConnectNamedPipe(handle, &mut ov) };
+    let ok = unsafe { ConnectNamedPipe(handle, &raw mut ov) };
     if ok != 0 {
         return Ok(true);
     }
@@ -359,7 +359,7 @@ fn connect_instance_overlapped(
             let wait = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
             if wait == WAIT_OBJECT_0 {
                 let mut dummy = 0u32;
-                let res = unsafe { GetOverlappedResult(handle, &ov, &mut dummy, 0) };
+                let res = unsafe { GetOverlappedResult(handle, &raw const ov, &raw mut dummy, 0) };
                 if res != 0 {
                     return Ok(true);
                 }
@@ -374,9 +374,9 @@ fn connect_instance_overlapped(
                 // cancelled and drained before `ov` goes out of scope.
                 let wait_err = io::Error::last_os_error();
                 unsafe {
-                    CancelIoEx(handle, &ov);
+                    CancelIoEx(handle, &raw const ov);
                     let mut dummy = 0u32;
-                    let _ = GetOverlappedResult(handle, &ov, &mut dummy, 1);
+                    let _ = GetOverlappedResult(handle, &raw const ov, &raw mut dummy, 1);
                 }
                 if wait == WAIT_OBJECT_0 + 1 {
                     Ok(false)
@@ -476,7 +476,7 @@ impl Drop for PendingInstance {
 impl PendingInstance {
     fn into_parts(self) -> (HANDLE, ClientPermit) {
         let this = ManuallyDrop::new(self);
-        let permit = unsafe { ptr::read(&this.permit) };
+        let permit = unsafe { ptr::read(&raw const this.permit) };
         (this.handle, permit)
     }
 }

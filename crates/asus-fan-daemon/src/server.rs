@@ -103,7 +103,7 @@ impl DriverState {
             last_resume_at: None,
         };
         state.on_startup();
-        if let Ok(fan_count) = state.driver_mut().and_then(|d| d.fan_count()) {
+        if let Ok(fan_count) = state.driver_mut().and_then(asus_fan_driver::FanDriver::fan_count) {
             curve::ensure_default_curves(fan_count);
         }
         Ok(state)
@@ -217,7 +217,7 @@ impl DriverState {
         let resume_policy = self.resume_policy;
 
         match req {
-            Request::Ping => match self.driver_mut().and_then(|d| d.fan_count()) {
+            Request::Ping => match self.driver_mut().and_then(asus_fan_driver::FanDriver::fan_count) {
                 Ok(fan_count) => Response::Pong {
                     version: env!("CARGO_PKG_VERSION").to_string(),
                     fan_count,
@@ -226,7 +226,7 @@ impl DriverState {
                 },
                 Err(e) => driver_err_to_response(e),
             },
-            Request::GetFanCount => match self.driver_mut().and_then(|d| d.fan_count()) {
+            Request::GetFanCount => match self.driver_mut().and_then(asus_fan_driver::FanDriver::fan_count) {
                 Ok(count) => Response::FanCount { count },
                 Err(e) => driver_err_to_response(e),
             },
@@ -236,12 +236,12 @@ impl DriverState {
                     Err(e) => driver_err_to_response(e),
                 }
             }
-            Request::GetFanSpeeds => match self.driver_mut().and_then(|d| d.get_fan_speeds()) {
+            Request::GetFanSpeeds => match self.driver_mut().and_then(asus_fan_driver::FanDriver::get_fan_speeds) {
                 Ok(rpms) => Response::FanSpeeds { rpms },
                 Err(e) => driver_err_to_response(e),
             },
             Request::GetFanCurve { fan_index } => {
-                match self.driver_mut().and_then(|d| d.fan_count()) {
+                match self.driver_mut().and_then(asus_fan_driver::FanDriver::fan_count) {
                     Ok(fan_count) if i32::from(fan_index) >= fan_count => Response::Error {
                         code: ErrorCode::InvalidFanIndex,
                         message: format!(
@@ -264,7 +264,7 @@ impl DriverState {
                 fan_index,
                 temps,
                 percents,
-            } => match self.driver_mut().and_then(|d| d.fan_count()) {
+            } => match self.driver_mut().and_then(asus_fan_driver::FanDriver::fan_count) {
                 Ok(fan_count) if i32::from(fan_index) >= fan_count => Response::Error {
                     code: ErrorCode::InvalidFanIndex,
                     message: format!("invalid fan index {fan_index} (fan count is {fan_count})"),
@@ -277,7 +277,7 @@ impl DriverState {
                 Err(e) => driver_err_to_response(e),
             },
             Request::SetFanCurveEnabled { fan_index, enabled } => {
-                match self.driver_mut().and_then(|d| d.fan_count()) {
+                match self.driver_mut().and_then(asus_fan_driver::FanDriver::fan_count) {
                     Ok(fan_count) if i32::from(fan_index) >= fan_count => Response::Error {
                         code: ErrorCode::InvalidFanIndex,
                         message: format!(
@@ -345,7 +345,7 @@ impl DriverState {
                     Err(e) => driver_err_to_response(e),
                 }
             }
-            Request::GetCpuTemp => match self.driver_mut().and_then(|d| d.cpu_temp()) {
+            Request::GetCpuTemp => match self.driver_mut().and_then(asus_fan_driver::FanDriver::cpu_temp) {
                 Ok(temp) => Response::CpuTemp { temp },
                 Err(e) => driver_err_to_response(e),
             },
@@ -361,10 +361,10 @@ impl DriverState {
             self.curve_states.clear();
             return;
         }
-        let Ok(fan_count) = self.driver_mut().and_then(|d| d.fan_count()) else {
+        let Ok(fan_count) = self.driver_mut().and_then(asus_fan_driver::FanDriver::fan_count) else {
             return;
         };
-        let Ok(temp) = self.driver_mut().and_then(|d| d.cpu_temp()) else {
+        let Ok(temp) = self.driver_mut().and_then(asus_fan_driver::FanDriver::cpu_temp) else {
             return;
         };
         for curve::FanCurveSnapshot {
@@ -426,7 +426,7 @@ fn serve_client(stream: PipeStream, state: Arc<Mutex<DriverState>>) {
         match read_message::<_, Request>(&mut reader) {
             Ok(Some(req)) => {
                 let resp = {
-                    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut guard = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     guard.handle_request(req)
                 };
                 if let Err(e) = write_message(reader.get_mut(), &resp) {
@@ -471,7 +471,7 @@ pub fn run_server_with_state(
                 workers.push(thread::spawn(move || {
                     // The permit frees this client's capacity slot when the thread ends.
                     let _permit = permit;
-                    serve_client(stream, state_cloned)
+                    serve_client(stream, state_cloned);
                 }));
             }
             Ok(None) => {
@@ -493,7 +493,7 @@ pub fn run_server_with_state(
     let _ = curve_worker.join();
 
     {
-        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.shutdown_failsafe();
     }
 

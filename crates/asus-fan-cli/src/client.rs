@@ -54,7 +54,7 @@ impl PipeClient {
             };
 
             if handle != INVALID_HANDLE_VALUE {
-                let file = unsafe { File::from_raw_handle(handle as _) };
+                let file = unsafe { File::from_raw_handle(handle.cast()) };
                 return Ok(Self {
                     reader: BufReader::new(file),
                 });

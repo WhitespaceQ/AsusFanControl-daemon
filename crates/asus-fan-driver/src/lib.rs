@@ -47,7 +47,7 @@ pub fn percent_to_pwm(percent: u8) -> Result<u8, DriverError> {
     if percent > 100 {
         return Err(DriverError::InvalidPercent(percent));
     }
-    Ok((percent as f32 / 100.0 * 255.0) as u8)
+    Ok((f32::from(percent) / 100.0 * 255.0) as u8)
 }
 
 pub fn default_dll_path() -> Result<PathBuf, DriverError> {
@@ -81,7 +81,7 @@ unsafe fn load_symbol<T: Copy>(lib: &Library, name: &'static [u8]) -> Result<T, 
 
 /// Safe wrapper over `AsusWinIO64.dll`.
 ///
-/// Note: The underlying WinIO calls share mutable driver state (such as the selected fan index),
+/// Note: The underlying `WinIO` calls share mutable driver state (such as the selected fan index),
 /// so callers must serialize all operations (enforced via `&mut self`).
 pub struct WinIoDriver {
     fns: WinIoFns,
@@ -130,7 +130,7 @@ impl WinIoDriver {
         if count <= 0 {
             return Err(DriverError::InvalidFanCount(count));
         }
-        if (fan_index as i32) >= count {
+        if i32::from(fan_index) >= count {
             return Err(DriverError::InvalidFanIndex {
                 fan_index,
                 fan_count: count,
@@ -180,11 +180,11 @@ impl FanDriver for WinIoDriver {
 
     fn set_fan_speed_raw(&mut self, value: u8, fan_index: u8) -> Result<(), DriverError> {
         self.validate_fan_index(fan_index)?;
-        let mode: u8 = if value > 0 { 0x01 } else { 0x00 };
+        let mode: u8 = u8::from(value > 0);
         unsafe {
             (self.fns.set_fan_index)(fan_index);
             (self.fns.set_fan_test_mode)(mode);
-            (self.fns.set_fan_pwm_duty)(value as i16);
+            (self.fns.set_fan_pwm_duty)(i16::from(value));
         }
         Ok(())
     }
@@ -233,6 +233,7 @@ impl Default for MockDriver {
 }
 
 impl MockDriver {
+    #[must_use]
     pub fn with_fans(count: usize, cpu_temp: u64) -> Self {
         let fans = (0..count)
             .map(|i| MockFanState {
@@ -265,7 +266,7 @@ impl FanDriver for MockDriver {
         self.validate_index(fan_index)?;
         let fan = self.fans[fan_index as usize];
         if fan.test_mode {
-            Ok((fan.pwm_duty as i32) * 20)
+            Ok(i32::from(fan.pwm_duty) * 20)
         } else {
             Ok(fan.auto_rpm)
         }

@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "asus-fan-cli"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "asus-fan-protocol",
  "clap",
@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "asus-fan-daemon"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "asus-fan-driver",
  "asus-fan-protocol",
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "asus-fan-driver"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "libloading",
  "thiserror",
@@ -87,7 +87,7 @@ dependencies = [
 
 [[package]]
 name = "asus-fan-protocol"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",

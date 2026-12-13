@@ -32,7 +32,9 @@ impl FromStr for FanSetting {
             .parse::<u8>()
             .map_err(|_| format!("invalid percent `{pct_str}`"))?;
         if percent > 100 {
-            return Err(format!("percent {percent} is out of range (must be 0..=100)"));
+            return Err(format!(
+                "percent {percent} is out of range (must be 0..=100)"
+            ));
         }
         Ok(Self { fan_id, percent })
     }
@@ -329,16 +331,28 @@ enum ServiceAction {
 #[derive(Debug, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum JsonItem {
-    FanSpeeds { rpms: Vec<i32> },
-    FanCount { count: i32 },
-    FanSpeed { fan_index: u8, rpm: i32 },
-    SetFanSpeeds { percent: u8, test_mode_off: bool },
+    FanSpeeds {
+        rpms: Vec<i32>,
+    },
+    FanCount {
+        count: i32,
+    },
+    FanSpeed {
+        fan_index: u8,
+        rpm: i32,
+    },
+    SetFanSpeeds {
+        percent: u8,
+        test_mode_off: bool,
+    },
     SetFanSpeed {
         fan_index: u8,
         percent: u8,
         test_mode_off: bool,
     },
-    CpuTemp { temp: u64 },
+    CpuTemp {
+        temp: u64,
+    },
     DaemonStatus {
         version: String,
         fan_count: i32,
@@ -372,7 +386,10 @@ fn run_legacy(cli: &Cli, order: &[LegacyFlag]) -> Result<(), String> {
     for flag in order {
         match flag {
             LegacyFlag::GetFanSpeeds => {
-                match client.send(&Request::GetFanSpeeds).map_err(|e| e.to_string())? {
+                match client
+                    .send(&Request::GetFanSpeeds)
+                    .map_err(|e| e.to_string())?
+                {
                     Response::FanSpeeds { rpms } => {
                         if cli.json {
                             json_items.push(JsonItem::FanSpeeds { rpms });
@@ -425,7 +442,10 @@ fn run_legacy(cli: &Cli, order: &[LegacyFlag]) -> Result<(), String> {
                 }
             }
             LegacyFlag::GetFanCount => {
-                match client.send(&Request::GetFanCount).map_err(|e| e.to_string())? {
+                match client
+                    .send(&Request::GetFanCount)
+                    .map_err(|e| e.to_string())?
+                {
                     Response::FanCount { count } => {
                         if cli.json {
                             json_items.push(JsonItem::FanCount { count });
@@ -463,7 +483,10 @@ fn run_legacy(cli: &Cli, order: &[LegacyFlag]) -> Result<(), String> {
                 }
             }
             LegacyFlag::GetCpuTemp => {
-                match client.send(&Request::GetCpuTemp).map_err(|e| e.to_string())? {
+                match client
+                    .send(&Request::GetCpuTemp)
+                    .map_err(|e| e.to_string())?
+                {
                     Response::CpuTemp { temp } => {
                         if cli.json {
                             json_items.push(JsonItem::CpuTemp { temp });
@@ -500,7 +523,8 @@ fn run_service_action(action: ServiceAction, pipe: &str, json: bool) -> Result<(
             resume_policy,
             no_start,
         } => {
-            let exe = install_service(daemon_path, mock, resume_policy, !no_start).map_err(map_err)?;
+            let exe =
+                install_service(daemon_path, mock, resume_policy, !no_start).map_err(map_err)?;
             if json {
                 print_json(&serde_json::json!({
                     "service": SERVICE_NAME,
@@ -595,7 +619,10 @@ fn run_subcommand(cmd: Command, pipe: &str, json: bool) -> Result<(), String> {
 
     let mut client = PipeClient::connect(pipe).map_err(|e| e.to_string())?;
     match cmd {
-        Command::Speeds => match client.send(&Request::GetFanSpeeds).map_err(|e| e.to_string())? {
+        Command::Speeds => match client
+            .send(&Request::GetFanSpeeds)
+            .map_err(|e| e.to_string())?
+        {
             Response::FanSpeeds { rpms } => {
                 if json {
                     print_json(&JsonItem::FanSpeeds { rpms });
@@ -610,7 +637,10 @@ fn run_subcommand(cmd: Command, pipe: &str, json: bool) -> Result<(), String> {
             }
             _ => return Err("unexpected response for Speeds".into()),
         },
-        Command::Count => match client.send(&Request::GetFanCount).map_err(|e| e.to_string())? {
+        Command::Count => match client
+            .send(&Request::GetFanCount)
+            .map_err(|e| e.to_string())?
+        {
             Response::FanCount { count } => {
                 if json {
                     print_json(&JsonItem::FanCount { count });
@@ -620,7 +650,10 @@ fn run_subcommand(cmd: Command, pipe: &str, json: bool) -> Result<(), String> {
             }
             _ => return Err("unexpected response for Count".into()),
         },
-        Command::Temp => match client.send(&Request::GetCpuTemp).map_err(|e| e.to_string())? {
+        Command::Temp => match client
+            .send(&Request::GetCpuTemp)
+            .map_err(|e| e.to_string())?
+        {
             Response::CpuTemp { temp } => {
                 if json {
                     print_json(&JsonItem::CpuTemp { temp });
@@ -718,7 +751,10 @@ fn run_subcommand(cmd: Command, pipe: &str, json: bool) -> Result<(), String> {
         Command::Curve { action } => match action {
             CurveAction::Get { fan_ids } => {
                 let target_ids = if fan_ids.is_empty() {
-                    match client.send(&Request::GetFanCount).map_err(|e| e.to_string())? {
+                    match client
+                        .send(&Request::GetFanCount)
+                        .map_err(|e| e.to_string())?
+                    {
                         Response::FanCount { count } => (0..count.max(0) as u8).collect(),
                         _ => return Err("unexpected response for Curve Get".into()),
                     }
@@ -794,7 +830,10 @@ fn run_subcommand(cmd: Command, pipe: &str, json: bool) -> Result<(), String> {
                     _ => unreachable!(),
                 };
                 let target_ids = if fan_ids.is_empty() {
-                    match client.send(&Request::GetFanCount).map_err(|e| e.to_string())? {
+                    match client
+                        .send(&Request::GetFanCount)
+                        .map_err(|e| e.to_string())?
+                    {
                         Response::FanCount { count } => (0..count.max(0) as u8).collect(),
                         _ => return Err("unexpected response for Curve".into()),
                     }
@@ -987,6 +1026,7 @@ mod tests {
     }
 
     #[test]
+    #[rustfmt::skip]
     fn build_time_threshold_parser_rejects_malformed_values() {
         for bad in [
             "", "101", "1000", "abc", "-1", "+5", "4 0", " 40", "40 ", "4.5", "99999999999",
@@ -1007,7 +1047,10 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(set_help.contains("--allow-unsafe-value"), "{set_help}");
-        assert!(set_help.contains(&format!("{MIN_SAFE_PERCENT}%")), "{set_help}");
+        assert!(
+            set_help.contains(&format!("{MIN_SAFE_PERCENT}%")),
+            "{set_help}"
+        );
     }
 
     #[test]

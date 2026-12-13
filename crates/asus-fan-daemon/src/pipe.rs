@@ -12,7 +12,6 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Storage::FileSystem::{
     FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
 };
-use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
@@ -20,6 +19,7 @@ use windows_sys::Win32::System::Pipes::{
 use windows_sys::Win32::System::Threading::{
     CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE,
 };
+use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 /// Maximum time to wait for the first byte of a request on an open connection.
 pub const IDLE_READ_TIMEOUT: Duration = Duration::from_millis(5000);
@@ -260,15 +260,7 @@ impl Write for PipeStream {
         ov.hEvent = self.io_event;
 
         let mut written = 0u32;
-        let ok = unsafe {
-            WriteFile(
-                self.handle,
-                buf.as_ptr(),
-                to_write,
-                &mut written,
-                &mut ov,
-            )
-        };
+        let ok = unsafe { WriteFile(self.handle, buf.as_ptr(), to_write, &mut written, &mut ov) };
 
         if ok != 0 {
             return Ok(written as usize);
@@ -311,7 +303,7 @@ impl Drop for PipeStream {
 pub fn create_pipe_instance(pipe_name: &str, sddl: &str) -> io::Result<HANDLE> {
     let wide_name = to_wide_null(pipe_name);
     let mut sd = SecurityDescriptorGuard::from_sddl(sddl)?;
-    let mut sa = sd.security_attributes();
+    let sa = sd.security_attributes();
 
     let handle = unsafe {
         CreateNamedPipeW(
@@ -322,7 +314,7 @@ pub fn create_pipe_instance(pipe_name: &str, sddl: &str) -> io::Result<HANDLE> {
             64 * 1024,
             64 * 1024,
             0,
-            &mut sa,
+            &sa,
         )
     };
 

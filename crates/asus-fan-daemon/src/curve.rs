@@ -1,6 +1,6 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use crate::server::DriverState;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -20,6 +20,13 @@ struct CurveEntry {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CurveState {
     held_temp: Option<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FanCurveSnapshot {
+    pub fan_index: u8,
+    pub temps: [u8; 8],
+    pub percents: [u8; 8],
 }
 
 static FAN_CURVES: Mutex<Option<BTreeMap<u8, CurveEntry>>> = Mutex::new(None);
@@ -118,7 +125,7 @@ pub fn disable_all_curves() -> bool {
     any_disabled
 }
 
-pub fn snapshot_curves() -> Vec<(u8, ([u8; 8], [u8; 8]))> {
+pub fn snapshot_curves() -> Vec<FanCurveSnapshot> {
     FAN_CURVES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -127,7 +134,11 @@ pub fn snapshot_curves() -> Vec<(u8, ([u8; 8], [u8; 8]))> {
             curves
                 .iter()
                 .filter(|(_, c)| c.enabled)
-                .map(|(&k, c)| (k, (c.temps, c.percents)))
+                .map(|(&k, c)| FanCurveSnapshot {
+                    fan_index: k,
+                    temps: c.temps,
+                    percents: c.percents,
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -173,10 +184,7 @@ pub fn evaluate_curve(temp_c: u64, temps: &[u8; 8], percents: &[u8; 8]) -> u8 {
     percents[7]
 }
 
-pub fn spawn_curve_loop(
-    state: Arc<Mutex<DriverState>>,
-    stop: Arc<AtomicBool>,
-) -> JoinHandle<()> {
+pub fn spawn_curve_loop(state: Arc<Mutex<DriverState>>, stop: Arc<AtomicBool>) -> JoinHandle<()> {
     thread::spawn(move || {
         while !stop.load(Ordering::Acquire) {
             {

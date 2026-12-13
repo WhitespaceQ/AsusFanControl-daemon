@@ -2,15 +2,14 @@ use crate::curve;
 use crate::pipe::{PipeListener, PipeStream, ShutdownSignal};
 use asus_fan_driver::{DriverError, FanDriver};
 use asus_fan_protocol::{read_message, write_message, ErrorCode, Request, Response, ResumePolicy};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::collections::BTreeMap;
 use std::io::BufReader;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub type DriverFactory =
-    Arc<dyn Fn() -> Result<Box<dyn FanDriver>, DriverError> + Send + Sync>;
+pub type DriverFactory = Arc<dyn Fn() -> Result<Box<dyn FanDriver>, DriverError> + Send + Sync>;
 
 const RESUME_DEDUP_WINDOW: Duration = Duration::from_secs(5);
 pub const DEFAULT_RESUME_SETTLE_DELAY: Duration = Duration::from_millis(500);
@@ -188,9 +187,9 @@ impl DriverState {
                 }
                 let apply_res = match &target {
                     DesiredFanState::Auto => Ok(()),
-                    DesiredFanState::All(pct) => {
-                        self.driver_mut().and_then(|d| d.set_fan_speeds_percent(*pct))
-                    }
+                    DesiredFanState::All(pct) => self
+                        .driver_mut()
+                        .and_then(|d| d.set_fan_speeds_percent(*pct)),
                     DesiredFanState::PerFan(map) => self.driver_mut().and_then(|d| {
                         for (&fan_idx, &pct) in map {
                             d.set_fan_speed_percent(pct, fan_idx)?;
@@ -245,7 +244,9 @@ impl DriverState {
                 match self.driver_mut().and_then(|d| d.fan_count()) {
                     Ok(fan_count) if i32::from(fan_index) >= fan_count => Response::Error {
                         code: ErrorCode::InvalidFanIndex,
-                        message: format!("invalid fan index {fan_index} (fan count is {fan_count})"),
+                        message: format!(
+                            "invalid fan index {fan_index} (fan count is {fan_count})"
+                        ),
                     },
                     Ok(_) => {
                         let (temps, percents) =
@@ -309,7 +310,7 @@ impl DriverState {
                     }
                     Err(e) => driver_err_to_response(e),
                 }
-            },
+            }
             Request::SetFanSpeed { fan_index, percent } => {
                 match self
                     .driver_mut()
@@ -366,7 +367,12 @@ impl DriverState {
         let Ok(temp) = self.driver_mut().and_then(|d| d.cpu_temp()) else {
             return;
         };
-        for (fan_index, (temps, percents)) in curves {
+        for curve::FanCurveSnapshot {
+            fan_index,
+            temps,
+            percents,
+        } in curves
+        {
             if i32::from(fan_index) >= fan_count {
                 continue;
             }

@@ -1,6 +1,8 @@
+use crate::curve;
 use crate::pipe::{PipeListener, PipeStream, ShutdownSignal};
 use asus_fan_driver::{DriverError, FanDriver};
 use asus_fan_protocol::{read_message, write_message, ErrorCode, Request, Response, ResumePolicy};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::collections::BTreeMap;
 use std::io::BufReader;
 use std::sync::{Arc, Mutex};
@@ -75,6 +77,7 @@ pub struct DriverState {
     resume_policy: ResumePolicy,
     resume_settle_delay: Duration,
     desired_state: DesiredFanState,
+    curve_states: BTreeMap<u8, curve::CurveState>,
     suspended: bool,
     last_resume_at: Option<Instant>,
 }
@@ -96,10 +99,14 @@ impl DriverState {
             resume_policy,
             resume_settle_delay,
             desired_state: DesiredFanState::Auto,
+            curve_states: BTreeMap::new(),
             suspended: false,
             last_resume_at: None,
         };
         state.on_startup();
+        if let Ok(fan_count) = state.driver_mut().and_then(|d| d.fan_count()) {
+            curve::ensure_default_curves(fan_count);
+        }
         Ok(state)
     }
 
@@ -131,6 +138,7 @@ impl DriverState {
             eprintln!("warning: failed to reset fans to auto mode on startup: {e}");
         }
         self.desired_state = DesiredFanState::Auto;
+        self.curve_states.clear();
     }
 
     /// Runs before the OS enters sleep/hibernation (`PBT_APMSUSPEND`).
@@ -154,6 +162,7 @@ impl DriverState {
         }
         self.suspended = false;
         self.last_resume_at = Some(Instant::now());
+        self.curve_states.clear();
 
         if let Err(e) = self.reinit_driver() {
             eprintln!("error: failed to re-initialize driver on resume: {e}");
@@ -232,12 +241,87 @@ impl DriverState {
                 Ok(rpms) => Response::FanSpeeds { rpms },
                 Err(e) => driver_err_to_response(e),
             },
+            Request::GetFanCurve { fan_index } => {
+                match self.driver_mut().and_then(|d| d.fan_count()) {
+                    Ok(fan_count) if i32::from(fan_index) >= fan_count => Response::Error {
+                        code: ErrorCode::InvalidFanIndex,
+                        message: format!("invalid fan index {fan_index} (fan count is {fan_count})"),
+                    },
+                    Ok(_) => {
+                        let (temps, percents) =
+                            curve::get_curve(fan_index).unwrap_or(([0; 8], [0; 8]));
+                        Response::FanCurve {
+                            fan_index,
+                            temps,
+                            percents,
+                        }
+                    }
+                    Err(e) => driver_err_to_response(e),
+                }
+            }
+            Request::SetFanCurve {
+                fan_index,
+                temps,
+                percents,
+            } => match self.driver_mut().and_then(|d| d.fan_count()) {
+                Ok(fan_count) if i32::from(fan_index) >= fan_count => Response::Error {
+                    code: ErrorCode::InvalidFanIndex,
+                    message: format!("invalid fan index {fan_index} (fan count is {fan_count})"),
+                },
+                Ok(_) => {
+                    curve::set_curve(fan_index, temps, percents);
+                    self.curve_states.remove(&fan_index);
+                    Response::Ok
+                }
+                Err(e) => driver_err_to_response(e),
+            },
+            Request::SetFanCurveEnabled { fan_index, enabled } => {
+                match self.driver_mut().and_then(|d| d.fan_count()) {
+                    Ok(fan_count) if i32::from(fan_index) >= fan_count => Response::Error {
+                        code: ErrorCode::InvalidFanIndex,
+                        message: format!(
+                            "invalid fan index {fan_index} (fan count is {fan_count})"
+                        ),
+                    },
+                    Ok(_) => {
+                        if let Err(message) = curve::set_curve_enabled(fan_index, enabled) {
+                            return Response::Error {
+                                code: ErrorCode::InvalidArgument,
+                                message,
+                            };
+                        }
+                        self.curve_states.remove(&fan_index);
+                        if enabled {
+                            self.apply_curves_tick();
+                            Response::Ok
+                        } else {
+                            match self
+                                .driver_mut()
+                                .and_then(|d| d.set_fan_speed_percent(0, fan_index))
+                            {
+                                Ok(()) => {
+                                    self.desired_state.set_one(fan_index, 0);
+                                    Response::Ok
+                                }
+                                Err(e) => driver_err_to_response(e),
+                            }
+                        }
+                    }
+                    Err(e) => driver_err_to_response(e),
+                }
+            },
             Request::SetFanSpeed { fan_index, percent } => {
                 match self
                     .driver_mut()
                     .and_then(|d| d.set_fan_speed_percent(percent, fan_index))
                 {
                     Ok(()) => {
+                        if curve::disable_curve(fan_index) {
+                            eprintln!(
+                                "notice: disabled fan curve for fan {fan_index} due to manual SetFanSpeed"
+                            );
+                        }
+                        self.curve_states.remove(&fan_index);
                         self.desired_state.set_one(fan_index, percent);
                         Response::Ok
                     }
@@ -250,6 +334,10 @@ impl DriverState {
                     .and_then(|d| d.set_fan_speeds_percent(percent))
                 {
                     Ok(()) => {
+                        if curve::disable_all_curves() {
+                            eprintln!("notice: disabled all fan curves due to manual SetFanSpeeds");
+                        }
+                        self.curve_states.clear();
                         self.desired_state.set_all(percent);
                         Response::Ok
                     }
@@ -260,6 +348,44 @@ impl DriverState {
                 Ok(temp) => Response::CpuTemp { temp },
                 Err(e) => driver_err_to_response(e),
             },
+        }
+    }
+
+    pub fn apply_curves_tick(&mut self) {
+        if self.suspended {
+            return;
+        }
+        let curves = curve::snapshot_curves();
+        if curves.is_empty() {
+            self.curve_states.clear();
+            return;
+        }
+        let Ok(fan_count) = self.driver_mut().and_then(|d| d.fan_count()) else {
+            return;
+        };
+        let Ok(temp) = self.driver_mut().and_then(|d| d.cpu_temp()) else {
+            return;
+        };
+        for (fan_index, (temps, percents)) in curves {
+            if i32::from(fan_index) >= fan_count {
+                continue;
+            }
+            let target = self
+                .curve_states
+                .entry(fan_index)
+                .or_default()
+                .evaluate(temp, &temps, &percents);
+            if matches!(&self.desired_state, DesiredFanState::PerFan(map) if map.get(&fan_index) == Some(&target))
+                || (target == 0 && self.desired_state == DesiredFanState::Auto)
+            {
+                continue;
+            }
+            if let Ok(()) = self
+                .driver_mut()
+                .and_then(|d| d.set_fan_speed_percent(target, fan_index))
+            {
+                self.desired_state.set_one(fan_index, target);
+            }
         }
     }
 
@@ -327,6 +453,8 @@ pub fn run_server_with_state(
     let mut workers = Vec::new();
     // Keeps a replacement pipe instance listening while clients are connected, up to `DEFAULT_MAX_CLIENTS`
     let mut listener = PipeListener::new(pipe_name, shutdown.clone());
+    let curve_stop = Arc::new(AtomicBool::new(false));
+    let curve_worker = curve::spawn_curve_loop(Arc::clone(&state), Arc::clone(&curve_stop));
 
     loop {
         match listener.accept() {
@@ -354,6 +482,9 @@ pub fn run_server_with_state(
     for handle in workers {
         let _ = handle.join();
     }
+
+    curve_stop.store(true, Ordering::Release);
+    let _ = curve_worker.join();
 
     {
         let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());

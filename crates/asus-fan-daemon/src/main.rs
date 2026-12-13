@@ -2,6 +2,7 @@ mod pipe;
 mod security;
 mod server;
 mod service;
+mod curve;
 
 use crate::pipe::ShutdownSignal;
 use crate::server::{

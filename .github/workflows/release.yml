@@ -26,28 +26,50 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
           New-Item -ItemType Directory -Force -Path dist | Out-Null
 
-          $files = @(
-            "target/release/asus-fan-cli.exe",
-            "target/release/asus-fan-daemon.exe",
-            "README.md",
-            "LICENSE"
+          $entries = @(
+            @{ Source = "target/release/asus-fan-cli.exe"; Entry = "asus-fan-cli.exe" },
+            @{ Source = "target/release/asus-fan-daemon.exe"; Entry = "asus-fan-daemon.exe" },
+            @{ Source = "README.md"; Entry = "README.md" },
+            @{ Source = "LICENSE"; Entry = "LICENSE" },
+            @{ Source = "frontend_examples/AsusFanControl-GUI.pyw"; Entry = "frontend_examples/AsusFanControl-GUI.pyw" },
+            @{ Source = "frontend_examples/README.md"; Entry = "frontend_examples/README.md" }
+
           )
 
-          foreach ($file in $files) {
-            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
-              throw "Missing expected release file: $file"
+          foreach ($item in $entries) {
+            if (-not (Test-Path -LiteralPath $item.Source -PathType Leaf)) {
+              throw "Missing expected release file: $($item.Source)"
             }
-            Copy-Item -LiteralPath $file -Destination "dist/"
           }
 
+          $distDir = (Resolve-Path -LiteralPath "dist").ProviderPath
           $zipName = "AsusFanControl-daemon-$($env:GITHUB_REF_NAME)-windows-x64.zip"
-          $zipPath = "dist/$zipName"
-          Compress-Archive -Path "dist/asus-fan-cli.exe", "dist/asus-fan-daemon.exe", "dist/README.md", "dist/LICENSE" -DestinationPath $zipPath -Force
+          $zipPath = Join-Path $distDir $zipName
+          if (Test-Path -LiteralPath $zipPath -PathType Leaf) {
+            Remove-Item -LiteralPath $zipPath -Force
+          }
+
+          $zip = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+          try {
+            foreach ($item in $entries) {
+              $fullSource = (Resolve-Path -LiteralPath $item.Source).ProviderPath
+              [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $zip,
+                $fullSource,
+                $item.Entry,
+                [System.IO.Compression.CompressionLevel]::Optimal
+              ) | Out-Null
+            }
+          }
+          finally {
+            $zip.Dispose()
+          }
 
           $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          $sidecarPath = Join-Path (Resolve-Path "dist") "$zipName.sha256"
+          $sidecarPath = Join-Path $distDir "$zipName.sha256"
           [System.IO.File]::WriteAllText($sidecarPath, "$hash *$zipName$([char]10)")
 
       - name: Create GitHub Release and upload assets

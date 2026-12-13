@@ -48,6 +48,41 @@ fn parse_percent(s: &str) -> Result<u8, String> {
     Ok(p)
 }
 
+fn parse_curve_temps(s: &str) -> Result<[u8; 8], String> {
+    let parts: Vec<&str> = s.split(',').collect();
+    if parts.len() != 8 {
+        return Err(format!(
+            "expected 8 comma-separated temperatures, got {}",
+            parts.len()
+        ));
+    }
+    let mut temps = [0u8; 8];
+    for (i, part) in parts.iter().enumerate() {
+        temps[i] = part
+            .parse::<u8>()
+            .map_err(|_| format!("invalid temperature `{part}`"))?;
+    }
+    if temps.windows(2).any(|w| w[1] <= w[0]) {
+        return Err("curve temps must be strictly increasing".into());
+    }
+    Ok(temps)
+}
+
+fn parse_curve_percents(s: &str) -> Result<[u8; 8], String> {
+    let parts: Vec<&str> = s.split(',').collect();
+    if parts.len() != 8 {
+        return Err(format!(
+            "expected 8 comma-separated percentages, got {}",
+            parts.len()
+        ));
+    }
+    let mut percents = [0u8; 8];
+    for (i, part) in parts.iter().enumerate() {
+        percents[i] = parse_percent(part)?;
+    }
+    Ok(percents)
+}
+
 /// Default minimum safe manual fan speed (percent) used when `ASUS_FAN_MIN_SAFE_PCT` is not set.
 const DEFAULT_MIN_SAFE_PERCENT: u8 = 40;
 
@@ -170,6 +205,14 @@ impl Cli {
         if let Some(Command::Set { percent, .. }) = &self.command {
             check_manual_percent(*percent, min_safe, allow)?;
         }
+        if let Some(Command::Curve {
+            action: CurveAction::Set { percents, .. },
+        }) = &self.command
+        {
+            for &percent in percents {
+                check_manual_percent(percent, min_safe, allow)?;
+            }
+        }
         Ok(())
     }
 }
@@ -231,6 +274,29 @@ enum Command {
         #[command(subcommand)]
         action: ServiceAction,
     },
+    /// Get or set 8-point temperature-to-speed fan curves.
+    Curve {
+        #[command(subcommand)]
+        action: CurveAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CurveAction {
+    /// Show the active 8-point fan curve for specific fan ID(s), or all fans if omitted.
+    Get { fan_ids: Vec<u8> },
+    /// Set an 8-point fan curve for a single fan (e.g. `curve set 0 30,45,55,65,75,82,90,100 0,15,30,45,60,75,90,100`).
+    Set {
+        fan_id: u8,
+        #[arg(value_parser = parse_curve_temps)]
+        temps: [u8; 8],
+        #[arg(value_parser = parse_curve_percents)]
+        percents: [u8; 8],
+    },
+    /// Enable the stored fan curve for specific fan ID(s), or all fans if omitted.
+    Enable { fan_ids: Vec<u8> },
+    /// Disable the fan curve and return specific fan ID(s) (or all fans) to automatic mode.
+    Disable { fan_ids: Vec<u8> },
 }
 
 #[derive(Debug, Subcommand)]
@@ -278,6 +344,20 @@ enum JsonItem {
         fan_count: i32,
         mock_mode: bool,
         resume_policy: ResumePolicy,
+    },
+    FanCurve {
+        fan_index: u8,
+        temps: [u8; 8],
+        percents: [u8; 8],
+    },
+    SetFanCurve {
+        fan_index: u8,
+        temps: [u8; 8],
+        percents: [u8; 8],
+    },
+    SetFanCurveEnabled {
+        fan_index: u8,
+        enabled: bool,
     },
 }
 
@@ -635,6 +715,110 @@ fn run_subcommand(cmd: Command, pipe: &str, json: bool) -> Result<(), String> {
             _ => return Err("unexpected response for Status".into()),
         },
         Command::Service { .. } => unreachable!(),
+        Command::Curve { action } => match action {
+            CurveAction::Get { fan_ids } => {
+                let target_ids = if fan_ids.is_empty() {
+                    match client.send(&Request::GetFanCount).map_err(|e| e.to_string())? {
+                        Response::FanCount { count } => (0..count.max(0) as u8).collect(),
+                        _ => return Err("unexpected response for Curve Get".into()),
+                    }
+                } else {
+                    fan_ids
+                };
+                let mut items = Vec::new();
+                for fan_index in target_ids {
+                    match client
+                        .send(&Request::GetFanCurve { fan_index })
+                        .map_err(|e| e.to_string())?
+                    {
+                        Response::FanCurve {
+                            fan_index,
+                            temps,
+                            percents,
+                        } => {
+                            if json {
+                                items.push(JsonItem::FanCurve {
+                                    fan_index,
+                                    temps,
+                                    percents,
+                                });
+                            } else {
+                                let pairs = temps
+                                    .iter()
+                                    .zip(percents.iter())
+                                    .map(|(t, p)| format!("{t}C:{p}%"))
+                                    .collect::<Vec<_>>()
+                                    .join(" ");
+                                println!("Fan {fan_index} curve: {pairs}");
+                            }
+                        }
+                        _ => return Err("unexpected response for Curve Get".into()),
+                    }
+                }
+                if json {
+                    print_json(&items);
+                }
+            }
+            CurveAction::Set {
+                fan_id,
+                temps,
+                percents,
+            } => {
+                client
+                    .send(&Request::SetFanCurve {
+                        fan_index: fan_id,
+                        temps,
+                        percents,
+                    })
+                    .map_err(|e| e.to_string())?;
+                if json {
+                    print_json(&JsonItem::SetFanCurve {
+                        fan_index: fan_id,
+                        temps,
+                        percents,
+                    });
+                } else {
+                    let pairs = temps
+                        .iter()
+                        .zip(percents.iter())
+                        .map(|(t, p)| format!("{t}C:{p}%"))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    println!("New fan curve for fan {fan_id}: {pairs}");
+                }
+            }
+            other @ (CurveAction::Enable { .. } | CurveAction::Disable { .. }) => {
+                let (enabled, fan_ids) = match other {
+                    CurveAction::Enable { fan_ids } => (true, fan_ids),
+                    CurveAction::Disable { fan_ids } => (false, fan_ids),
+                    _ => unreachable!(),
+                };
+                let target_ids = if fan_ids.is_empty() {
+                    match client.send(&Request::GetFanCount).map_err(|e| e.to_string())? {
+                        Response::FanCount { count } => (0..count.max(0) as u8).collect(),
+                        _ => return Err("unexpected response for Curve".into()),
+                    }
+                } else {
+                    fan_ids
+                };
+                let mut items = Vec::new();
+                for fan_index in target_ids {
+                    client
+                        .send(&Request::SetFanCurveEnabled { fan_index, enabled })
+                        .map_err(|e| e.to_string())?;
+                    if json {
+                        items.push(JsonItem::SetFanCurveEnabled { fan_index, enabled });
+                    } else if enabled {
+                        println!("Enabled fan curve for fan {fan_index}");
+                    } else {
+                        println!("Disabled fan curve for fan {fan_index} (auto mode)");
+                    }
+                }
+                if json {
+                    print_json(&items);
+                }
+            }
+        },
     }
     Ok(())
 }
@@ -869,6 +1053,79 @@ mod tests {
                     ..
                 }
             })
+        ));
+    }
+
+    #[test]
+    fn parses_and_validates_curve_subcommands() {
+        let get_cli = Cli::try_parse_from(["asus-fan-cli", "curve", "get", "0"]).unwrap();
+        assert!(matches!(
+            get_cli.command,
+            Some(Command::Curve {
+                action: CurveAction::Get { ref fan_ids }
+            }) if fan_ids == &[0]
+        ));
+
+        let set_cli = Cli::try_parse_from([
+            "asus-fan-cli",
+            "curve",
+            "set",
+            "0",
+            "30,45,55,65,75,82,90,100",
+            "0,15,30,45,60,75,90,100",
+        ])
+        .unwrap();
+        assert!(matches!(
+            set_cli.command,
+            Some(Command::Curve {
+                action: CurveAction::Set {
+                    fan_id: 0,
+                    temps: [30, 45, 55, 65, 75, 82, 90, 100],
+                    percents: [0, 15, 30, 45, 60, 75, 90, 100],
+                }
+            })
+        ));
+        assert!(set_cli.check_fan_speed_safety(40).is_err());
+
+        let safe_cli = Cli::try_parse_from([
+            "asus-fan-cli",
+            "--allow-unsafe-value",
+            "curve",
+            "set",
+            "0",
+            "30,45,55,65,75,82,90,100",
+            "0,15,30,45,60,75,90,100",
+        ])
+        .unwrap();
+        assert!(safe_cli.check_fan_speed_safety(40).is_ok());
+
+        assert!(Cli::try_parse_from([
+            "asus-fan-cli",
+            "curve",
+            "set",
+            "0",
+            "40,40,55,65,75,82,90,100",
+            "0,15,30,45,60,75,90,100",
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn parses_and_validates_curve_subcommands_enable_disable() {
+        let enable_cli = Cli::try_parse_from(["asus-fan-cli", "curve", "enable", "0"]).unwrap();
+        assert!(matches!(
+            enable_cli.command,
+            Some(Command::Curve {
+                action: CurveAction::Enable { ref fan_ids }
+            }) if fan_ids == &[0]
+        ));
+
+        let disable_cli = Cli::try_parse_from(["asus-fan-cli", "curve", "disable"]).unwrap();
+        assert!(matches!(
+            disable_cli.command,
+            Some(Command::Curve {
+                action: CurveAction::Disable { ref fan_ids }
+            }) if fan_ids.is_empty()
         ));
     }
 }

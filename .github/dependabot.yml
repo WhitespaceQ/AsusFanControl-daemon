@@ -24,7 +24,8 @@ updates:
           - "*"
         update-types:
           - "patch"
-    assignees: "WhitespaceQ" 
+    assignees: 
+      - "WhitespaceQ" 
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -42,4 +43,5 @@ updates:
       github-actions:
         patterns:
           - "*"
-    assignees: "WhitespaceQ" 
+    assignees: 
+      - "WhitespaceQ" 

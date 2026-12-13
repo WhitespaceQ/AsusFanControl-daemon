@@ -8,11 +8,18 @@ use std::time::{Duration, Instant};
 const CURVE_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const SHUTDOWN_CHECK_STEP: Duration = Duration::from_millis(100);
 
+pub const DEFAULT_HYSTERESIS_C: u8 = 3;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CurveEntry {
     temps: [u8; 8],
     percents: [u8; 8],
     enabled: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CurveState {
+    held_temp: Option<u8>,
 }
 
 static FAN_CURVES: Mutex<Option<BTreeMap<u8, CurveEntry>>> = Mutex::new(None);
@@ -126,8 +133,21 @@ pub fn snapshot_curves() -> Vec<(u8, ([u8; 8], [u8; 8]))> {
         .unwrap_or_default()
 }
 
+impl CurveState {
+    pub fn evaluate(&mut self, temp_c: u64, temps: &[u8; 8], percents: &[u8; 8]) -> u8 {
+        let t = temp_c.min(u8::MAX as u64) as u8;
+        let effective_temp = match self.held_temp {
+            None => t,
+            Some(prev) if t > prev => t,
+            Some(prev) if prev - t >= DEFAULT_HYSTERESIS_C => t,
+            Some(prev) => prev,
+        };
+        self.held_temp = Some(effective_temp);
+        evaluate_curve(u64::from(effective_temp), temps, percents)
+    }
+}
+
 /// Piecewise-linear interpolation across an 8-point temperature-to-duty curve.
-/// Replace or extend this function (for example with hysteresis) without touching `server.rs`.
 pub fn evaluate_curve(temp_c: u64, temps: &[u8; 8], percents: &[u8; 8]) -> u8 {
     let t = temp_c.min(u8::MAX as u64) as u8;
     if t <= temps[0] {
@@ -191,5 +211,25 @@ mod tests {
         assert_eq!(evaluate_curve(45, &temps, &percents), 17);
         assert_eq!(evaluate_curve(100, &temps, &percents), 100);
         assert_eq!(evaluate_curve(115, &temps, &percents), 100);
+    }
+
+    #[test]
+    fn curve_state_applies_hysteresis_on_cooling() {
+        let (temps, percents) = DEFAULT_CURVE;
+        let mut state = CurveState::default();
+
+        // Initial sample applies immediately.
+        assert_eq!(state.evaluate(55, &temps, &percents), 40);
+        // Rising temperature updates immediately: 40 + (15 * 5) / 10 = 47.
+        assert_eq!(state.evaluate(60, &temps, &percents), 47);
+        // Drops smaller than DEFAULT_HYSTERESIS_C (3 C) hold at 60 C (47%).
+        assert_eq!(state.evaluate(59, &temps, &percents), 47);
+        assert_eq!(state.evaluate(58, &temps, &percents), 47);
+        // Drop of exactly DEFAULT_HYSTERESIS_C (60 - 57 = 3) steps down: 40 + (15 * 2) / 10 = 43.
+        assert_eq!(state.evaluate(57, &temps, &percents), 43);
+        // Input above u8::MAX saturates to 255 -> 100%.
+        assert_eq!(state.evaluate(300, &temps, &percents), 100);
+        // Dropping from 255 to 253 (255 - 253 = 2 < 3) still holds at 255 -> 100%.
+        assert_eq!(state.evaluate(253, &temps, &percents), 100);
     }
 }

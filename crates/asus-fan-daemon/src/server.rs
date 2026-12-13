@@ -77,6 +77,7 @@ pub struct DriverState {
     resume_policy: ResumePolicy,
     resume_settle_delay: Duration,
     desired_state: DesiredFanState,
+    curve_states: BTreeMap<u8, curve::CurveState>,
     suspended: bool,
     last_resume_at: Option<Instant>,
 }
@@ -98,6 +99,7 @@ impl DriverState {
             resume_policy,
             resume_settle_delay,
             desired_state: DesiredFanState::Auto,
+            curve_states: BTreeMap::new(),
             suspended: false,
             last_resume_at: None,
         };
@@ -136,6 +138,7 @@ impl DriverState {
             eprintln!("warning: failed to reset fans to auto mode on startup: {e}");
         }
         self.desired_state = DesiredFanState::Auto;
+        self.curve_states.clear();
     }
 
     /// Runs before the OS enters sleep/hibernation (`PBT_APMSUSPEND`).
@@ -159,6 +162,7 @@ impl DriverState {
         }
         self.suspended = false;
         self.last_resume_at = Some(Instant::now());
+        self.curve_states.clear();
 
         if let Err(e) = self.reinit_driver() {
             eprintln!("error: failed to re-initialize driver on resume: {e}");
@@ -265,7 +269,9 @@ impl DriverState {
                     message: format!("invalid fan index {fan_index} (fan count is {fan_count})"),
                 },
                 Ok(_) => {
-                    curve::set_curve(fan_index, temps, percents);                    Response::Ok
+                    curve::set_curve(fan_index, temps, percents);
+                    self.curve_states.remove(&fan_index);
+                    Response::Ok
                 }
                 Err(e) => driver_err_to_response(e),
             },
@@ -284,6 +290,7 @@ impl DriverState {
                                 message,
                             };
                         }
+                        self.curve_states.remove(&fan_index);
                         if enabled {
                             self.apply_curves_tick();
                             Response::Ok
@@ -314,6 +321,7 @@ impl DriverState {
                                 "notice: disabled fan curve for fan {fan_index} due to manual SetFanSpeed"
                             );
                         }
+                        self.curve_states.remove(&fan_index);
                         self.desired_state.set_one(fan_index, percent);
                         Response::Ok
                     }
@@ -329,6 +337,7 @@ impl DriverState {
                         if curve::disable_all_curves() {
                             eprintln!("notice: disabled all fan curves due to manual SetFanSpeeds");
                         }
+                        self.curve_states.clear();
                         self.desired_state.set_all(percent);
                         Response::Ok
                     }
@@ -348,6 +357,7 @@ impl DriverState {
         }
         let curves = curve::snapshot_curves();
         if curves.is_empty() {
+            self.curve_states.clear();
             return;
         }
         let Ok(fan_count) = self.driver_mut().and_then(|d| d.fan_count()) else {
@@ -360,7 +370,11 @@ impl DriverState {
             if i32::from(fan_index) >= fan_count {
                 continue;
             }
-            let target = curve::evaluate_curve(temp, &temps, &percents);
+            let target = self
+                .curve_states
+                .entry(fan_index)
+                .or_default()
+                .evaluate(temp, &temps, &percents);
             if matches!(&self.desired_state, DesiredFanState::PerFan(map) if map.get(&fan_index) == Some(&target))
                 || (target == 0 && self.desired_state == DesiredFanState::Auto)
             {

@@ -11,14 +11,16 @@ members = [
 version = "0.3.0"
 edition = "2021"
 license = "MIT"
+rust-version = "1.100.0"
+
 
 [workspace.dependencies]
 asus-fan-protocol = { path = "crates/asus-fan-protocol" }
 asus-fan-driver = { path = "crates/asus-fan-driver" }
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 libloading = "0.8"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde = { version = "1", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
 thiserror = "2"
 windows-service = "0.8"
 windows-sys = { version = "0.59", features = [
@@ -34,7 +36,7 @@ windows-sys = { version = "0.59", features = [
 
 [profile.release]
 opt-level = "z"
-lto = true
+lto = "fat"
 codegen-units = 1
-strip = "symbols"
+strip = true
 panic = "abort"

@@ -60,38 +60,41 @@ fn run_service_inner() -> Result<(), Box<dyn std::error::Error>> {
     let state_for_handler = Arc::clone(&state_slot);
 
     let status_handle =
-        service_control_handler::register(SERVICE_NAME, move |control_event| match control_event {
-            ServiceControl::Stop | ServiceControl::Preshutdown | ServiceControl::Shutdown => {
-                shutdown_handler.trigger();
-                ServiceControlHandlerResult::NoError
-            }
-            ServiceControl::PowerEvent(param) => {
-                if let Some(state) = state_for_handler.get() {
-                    match param {
-                        PowerEventParam::Suspend => {
-                            // Reset fans to auto synchronously before OS completes suspend.
-                            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                            guard.on_suspend();
-                        }
-                        PowerEventParam::ResumeAutomatic
-                        | PowerEventParam::ResumeSuspend
-                        | PowerEventParam::ResumeCritical => {
-                            // Re-initialize driver & apply resume policy off the SCM callback thread.
-                            let state_cloned = Arc::clone(state);
-                            thread::spawn(move || {
-                                let mut guard =
-                                    state_cloned.lock().unwrap_or_else(|e| e.into_inner());
-                                guard.on_resume();
-                            });
-                        }
-                        _ => {}
-                    }
+        service_control_handler::register(
+            SERVICE_NAME,
+            move |control_event| match control_event {
+                ServiceControl::Stop | ServiceControl::Preshutdown | ServiceControl::Shutdown => {
+                    shutdown_handler.trigger();
+                    ServiceControlHandlerResult::NoError
                 }
-                ServiceControlHandlerResult::NoError
-            }
-            ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
-            _ => ServiceControlHandlerResult::NotImplemented,
-        })?;
+                ServiceControl::PowerEvent(param) => {
+                    if let Some(state) = state_for_handler.get() {
+                        match param {
+                            PowerEventParam::Suspend => {
+                                // Reset fans to auto synchronously before OS completes suspend.
+                                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                                guard.on_suspend();
+                            }
+                            PowerEventParam::ResumeAutomatic
+                            | PowerEventParam::ResumeSuspend
+                            | PowerEventParam::ResumeCritical => {
+                                // Re-initialize driver & apply resume policy off the SCM callback thread.
+                                let state_cloned = Arc::clone(state);
+                                thread::spawn(move || {
+                                    let mut guard =
+                                        state_cloned.lock().unwrap_or_else(|e| e.into_inner());
+                                    guard.on_resume();
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                    ServiceControlHandlerResult::NoError
+                }
+                ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+                _ => ServiceControlHandlerResult::NotImplemented,
+            },
+        )?;
 
     status_handle.set_service_status(ServiceStatus {
         service_type: ServiceType::OWN_PROCESS,

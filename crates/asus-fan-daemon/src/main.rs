@@ -1,13 +1,11 @@
+mod curve;
 mod pipe;
 mod security;
 mod server;
 mod service;
-mod curve;
 
 use crate::pipe::ShutdownSignal;
-use crate::server::{
-    run_server_with_state, DriverState, DEFAULT_RESUME_SETTLE_DELAY,
-};
+use crate::server::{run_server_with_state, DriverState, DEFAULT_RESUME_SETTLE_DELAY};
 use crate::service::{make_driver_factory, run_windows_service, DaemonConfig};
 use asus_fan_protocol::{ResumePolicy, DEFAULT_PIPE_NAME};
 use clap::Parser;
@@ -18,7 +16,11 @@ use windows_sys::Win32::System::Console::{
 };
 
 #[derive(Debug, Parser)]
-#[command(name = "asus-fan-daemon", version, about = "SYSTEM daemon for AsusFanControl")]
+#[command(
+    name = "asus-fan-daemon",
+    version,
+    about = "SYSTEM daemon for AsusFanControl"
+)]
 struct Args {
     /// Run in foreground console mode instead of Windows Service Control Manager.
     #[arg(long)]

@@ -46,12 +46,21 @@ impl FromStr for ResumePolicy {
 pub enum Request {
     Ping,
     GetFanCount,
-    GetFanSpeed { fan_index: u8 },
+    GetFanSpeed {
+        fan_index: u8,
+    },
     GetFanSpeeds,
-    SetFanSpeed { fan_index: u8, percent: u8 },
-    SetFanSpeeds { percent: u8 },
+    SetFanSpeed {
+        fan_index: u8,
+        percent: u8,
+    },
+    SetFanSpeeds {
+        percent: u8,
+    },
     GetCpuTemp,
-    GetFanCurve { fan_index: u8 },
+    GetFanCurve {
+        fan_index: u8,
+    },
     SetFanCurve {
         fan_index: u8,
         temps: [u8; 8],
@@ -341,10 +350,19 @@ mod tests {
             temps: [30, 45, 55, 65, 75, 82, 90, 100],
             percents: [0, 15, 30, 45, 60, 75, 90, 101],
         };
-        assert_eq!(bad_percent.validate().unwrap_err().0, ErrorCode::InvalidArgument);
+        assert_eq!(
+            bad_percent.validate().unwrap_err().0,
+            ErrorCode::InvalidArgument
+        );
 
-        let mut bad_len = Cursor::new(b"{\"type\":\"set_fan_curve\",\"fan_index\":0,\"temps\":[30,45],\"percents\":[0,15]}\n".to_vec());
-        assert!(matches!(read_message::<_, Request>(&mut bad_len).unwrap_err(), ProtocolError::Json(_)));
+        let mut bad_len = Cursor::new(
+            b"{\"type\":\"set_fan_curve\",\"fan_index\":0,\"temps\":[30,45],\"percents\":[0,15]}\n"
+                .to_vec(),
+        );
+        assert!(matches!(
+            read_message::<_, Request>(&mut bad_len).unwrap_err(),
+            ProtocolError::Json(_)
+        ));
     }
 
     #[test]

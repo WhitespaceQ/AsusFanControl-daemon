@@ -51,6 +51,16 @@ pub enum Request {
     SetFanSpeed { fan_index: u8, percent: u8 },
     SetFanSpeeds { percent: u8 },
     GetCpuTemp,
+    GetFanCurve { fan_index: u8 },
+    SetFanCurve {
+        fan_index: u8,
+        temps: [u8; 8],
+        percents: [u8; 8],
+    },
+    SetFanCurveEnabled {
+        fan_index: u8,
+        enabled: bool,
+    },
 }
 
 impl Request {
@@ -64,10 +74,28 @@ impl Request {
                     ));
                 }
             }
+            Request::SetFanCurve {
+                temps, percents, ..
+            } => {
+                if temps.windows(2).any(|w| w[1] <= w[0]) {
+                    return Err((
+                        ErrorCode::InvalidArgument,
+                        "curve temps must be strictly increasing".into(),
+                    ));
+                }
+                if let Some(&percent) = percents.iter().find(|&&p| p > 100) {
+                    return Err((
+                        ErrorCode::InvalidArgument,
+                        format!("fan speed percent {percent} is out of range (must be 0..=100)"),
+                    ));
+                }
+            }
             Request::Ping
             | Request::GetFanCount
             | Request::GetFanSpeed { .. }
             | Request::GetFanSpeeds
+            | Request::GetFanCurve { .. }
+            | Request::SetFanCurveEnabled { .. }
             | Request::GetCpuTemp => {}
         }
         Ok(())
@@ -106,6 +134,11 @@ pub enum Response {
     Ok,
     CpuTemp {
         temp: u64,
+    },
+    FanCurve {
+        fan_index: u8,
+        temps: [u8; 8],
+        percents: [u8; 8],
     },
     Error {
         code: ErrorCode,
@@ -193,6 +226,16 @@ mod tests {
             },
             Request::SetFanSpeeds { percent: 0 },
             Request::GetCpuTemp,
+            Request::GetFanCurve { fan_index: 0 },
+            Request::SetFanCurve {
+                fan_index: 0,
+                temps: [30, 45, 55, 65, 75, 82, 90, 100],
+                percents: [0, 15, 30, 45, 60, 75, 90, 100],
+            },
+            Request::SetFanCurveEnabled {
+                fan_index: 0,
+                enabled: true,
+            },
         ];
 
         let mut wire = Vec::new();
@@ -224,6 +267,11 @@ mod tests {
             },
             Response::Ok,
             Response::CpuTemp { temp: 54 },
+            Response::FanCurve {
+                fan_index: 0,
+                temps: [30, 45, 55, 65, 75, 82, 90, 100],
+                percents: [0, 15, 30, 45, 60, 75, 90, 100],
+            },
             Response::Error {
                 code: ErrorCode::InvalidFanIndex,
                 message: "bad fan".into(),
@@ -264,6 +312,39 @@ mod tests {
             .validate()
             .unwrap_err();
         assert_eq!(err.0, ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn validates_fan_curve() {
+        let valid = Request::SetFanCurve {
+            fan_index: 0,
+            temps: [30, 45, 55, 65, 75, 82, 90, 100],
+            percents: [0, 15, 30, 45, 60, 75, 90, 100],
+        };
+        assert!(valid.validate().is_ok());
+
+        let non_increasing = Request::SetFanCurve {
+            fan_index: 0,
+            temps: [40, 40, 55, 65, 75, 82, 90, 100],
+            percents: [0, 15, 30, 45, 60, 75, 90, 100],
+        };
+        assert_eq!(
+            non_increasing.validate().unwrap_err(),
+            (
+                ErrorCode::InvalidArgument,
+                "curve temps must be strictly increasing".into()
+            )
+        );
+
+        let bad_percent = Request::SetFanCurve {
+            fan_index: 0,
+            temps: [30, 45, 55, 65, 75, 82, 90, 100],
+            percents: [0, 15, 30, 45, 60, 75, 90, 101],
+        };
+        assert_eq!(bad_percent.validate().unwrap_err().0, ErrorCode::InvalidArgument);
+
+        let mut bad_len = Cursor::new(b"{\"type\":\"set_fan_curve\",\"fan_index\":0,\"temps\":[30,45],\"percents\":[0,15]}\n".to_vec());
+        assert!(matches!(read_message::<_, Request>(&mut bad_len).unwrap_err(), ProtocolError::Json(_)));
     }
 
     #[test]

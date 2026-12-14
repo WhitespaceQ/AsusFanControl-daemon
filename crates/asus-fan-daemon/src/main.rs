@@ -10,7 +10,7 @@ use crate::service::{make_driver_factory, run_windows_service, DaemonConfig};
 use asus_fan_protocol::{ResumePolicy, DEFAULT_PIPE_NAME};
 use clap::Parser;
 use std::sync::{Arc, Mutex, OnceLock};
-use windows_sys::Win32::Foundation::BOOL;
+use windows_sys::core::BOOL;
 use windows_sys::Win32::System::Console::{
     SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_C_EVENT, CTRL_SHUTDOWN_EVENT,
 };

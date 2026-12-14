@@ -53,6 +53,7 @@ asus-fan-cli get 0 1
 asus-fan-cli set 75           # set all fans to 75%
 asus-fan-cli set 60 0 1       # set fan 0 and 1 to 60%
 asus-fan-cli set 0            # turn off manual test mode (auto)
+asus-fan-cli curve set 0 45,50,55,60,65,70,75,85 1,25,35,50,60,70,80,99 --allow-unsafe-value # set and enable fan curve
 asus-fan-cli --json speeds    # JSON output
 ```
 

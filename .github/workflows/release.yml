@@ -19,13 +19,13 @@ jobs:
       - name: Run Clippy
         env:
           CARGO_BUILD_WARNINGS: deny
-        run: cargo clippy --workspace --all-targets --all-features
+        run: cargo clippy --workspace --all-targets --all-features --locked
 
       - name: Run workspace tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
       - name: Build release binaries
-        run: cargo build --release --workspace
+        run: cargo build --release --workspace --locked
 
       - name: Stage release files, archive, and SHA-256 sidecar
         shell: pwsh

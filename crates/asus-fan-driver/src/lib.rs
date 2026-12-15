@@ -6,6 +6,9 @@ use thiserror::Error;
 pub const DLL_FILE_NAME: &str = "AsusWinIO64.dll";
 const MULTI_FAN_DELAY: Duration = Duration::from_millis(20);
 
+const MAX_FAN_PERCENT: u8 = 99;
+const MIN_FAN_PERCENT: u8 = 20;
+
 #[derive(Debug, Error)]
 pub enum DriverError {
     #[error("failed to load {path}: {source}")]
@@ -190,11 +193,21 @@ impl FanDriver for WinIoDriver {
     }
 
     fn set_fan_speed_percent(&mut self, percent: u8, fan_index: u8) -> Result<(), DriverError> {
+        let percent = if percent == 0 {
+            0
+        } else {
+            percent.clamp(MIN_FAN_PERCENT, MAX_FAN_PERCENT)
+        };
         let value = percent_to_pwm(percent)?;
         self.set_fan_speed_raw(value, fan_index)
     }
 
     fn set_fan_speeds_percent(&mut self, percent: u8) -> Result<(), DriverError> {
+        let percent = if percent == 0 {
+            0
+        } else {
+            percent.clamp(MIN_FAN_PERCENT, MAX_FAN_PERCENT)
+        };
         let value = percent_to_pwm(percent)?;
         let count = self.fan_count()?;
         for idx in 0..count {

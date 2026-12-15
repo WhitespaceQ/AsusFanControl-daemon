@@ -60,4 +60,4 @@ jobs:
         with:
           name: AsusFanControl-daemon-${{ github.sha }}-windows-x64
           path: dist/*
-          retention-days: 7
+          retention-days: 30

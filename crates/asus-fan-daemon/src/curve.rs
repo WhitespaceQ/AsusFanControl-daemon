@@ -8,7 +8,16 @@ use std::time::{Duration, Instant};
 const CURVE_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const SHUTDOWN_CHECK_STEP: Duration = Duration::from_millis(100);
 
-pub const DEFAULT_HYSTERESIS_C: u8 = 3;
+const DEFAULT_HYSTERESIS_C: u8 = 3;
+const MINIMUM_FAN_SPEED: u8 = 0;
+const MAX_DUTY_STEP_UP: u8 = 5;
+const MAX_DUTY_STEP_DOWN: u8 = 2;
+
+static FAN_CURVES: Mutex<Option<BTreeMap<u8, CurveEntry>>> = Mutex::new(None);
+const DEFAULT_CURVE: ([u8; 8], [u8; 8]) = (
+    [40, 50, 55, 60, 65, 70, 75, 85],
+    [1, 25, 35, 50, 60, 70, 85, 99],
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CurveEntry {
@@ -17,9 +26,18 @@ struct CurveEntry {
     enabled: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CurveCache {
+    temps: [u8; 8],
+    percents: [u8; 8],
+    lut: [u8; 256],
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CurveState {
     held_temp: Option<u8>,
+    last_duty: Option<u8>,
+    cache: Option<CurveCache>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,14 +47,10 @@ pub struct FanCurveSnapshot {
     pub percents: [u8; 8],
 }
 
-static FAN_CURVES: Mutex<Option<BTreeMap<u8, CurveEntry>>> = Mutex::new(None);
-const DEFAULT_CURVE: ([u8; 8], [u8; 8]) = (
-    [30, 45, 55, 65, 75, 82, 90, 95],
-    [0, 30, 40, 55, 70, 85, 95, 100],
-);
-
 pub fn ensure_default_curves(fan_count: i32) {
-    let mut guard = FAN_CURVES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guard = FAN_CURVES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let curves = guard.get_or_insert_with(BTreeMap::new);
     let (temps, percents) = DEFAULT_CURVE;
     for fan_index in 0..fan_count.clamp(0, i32::from(u8::MAX)) as u8 {
@@ -77,7 +91,9 @@ pub fn set_curve(fan_index: u8, temps: [u8; 8], percents: [u8; 8]) {
 }
 
 pub fn set_curve_enabled(fan_index: u8, enabled: bool) -> Result<(), String> {
-    let mut guard = FAN_CURVES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guard = FAN_CURVES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if !enabled {
         if let Some(curves) = guard.as_mut() {
             if let Some(entry) = curves.get_mut(&fan_index) {
@@ -101,7 +117,9 @@ pub fn set_curve_enabled(fan_index: u8, enabled: bool) -> Result<(), String> {
 }
 
 pub fn disable_curve(fan_index: u8) -> bool {
-    let mut guard = FAN_CURVES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guard = FAN_CURVES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(entry) = guard.as_mut().and_then(|curves| curves.get_mut(&fan_index)) {
         if entry.enabled {
             entry.enabled = false;
@@ -112,7 +130,9 @@ pub fn disable_curve(fan_index: u8) -> bool {
 }
 
 pub fn disable_all_curves() -> bool {
-    let mut guard = FAN_CURVES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guard = FAN_CURVES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut any_disabled = false;
     if let Some(curves) = guard.as_mut() {
         for entry in curves.values_mut() {
@@ -145,49 +165,181 @@ pub fn snapshot_curves() -> Vec<FanCurveSnapshot> {
 
 impl CurveState {
     pub fn evaluate(&mut self, temp_c: u64, temps: &[u8; 8], percents: &[u8; 8]) -> u8 {
+        self.evaluate_with_limits(
+            temp_c,
+            temps,
+            percents,
+            MAX_DUTY_STEP_UP,
+            MAX_DUTY_STEP_DOWN,
+        )
+    }
+    fn evaluate_with_limits(
+        &mut self,
+        temp_c: u64,
+        temps: &[u8; 8],
+        percents: &[u8; 8],
+        max_step_up: u8,
+        max_step_down: u8,
+    ) -> u8 {
+        let lut = match &mut self.cache {
+            Some(c) if c.temps == *temps && c.percents == *percents => &c.lut,
+            slot => {
+                let inserted = slot.insert(CurveCache {
+                    temps: *temps,
+                    percents: *percents,
+                    lut: build_smooth_lut(temps, percents),
+                });
+                &inserted.lut
+            }
+        };
+
         let t = temp_c.min(u64::from(u8::MAX)) as u8;
+        let deadband = DEFAULT_HYSTERESIS_C.saturating_sub(1);
+
         let effective_temp = match self.held_temp {
             None => t,
             Some(prev) if t > prev => t,
-            Some(prev) if prev - t >= DEFAULT_HYSTERESIS_C => t,
+            Some(prev) if prev > t => {
+                if prev - t > deadband {
+                    t + deadband
+                } else {
+                    prev
+                }
+            }
             Some(prev) => prev,
         };
+
         self.held_temp = Some(effective_temp);
-        evaluate_curve(u64::from(effective_temp), temps, percents)
+        let target_duty = lut[effective_temp as usize];
+        let duty = match self.last_duty {
+            None => target_duty,
+            Some(prev) if target_duty > prev => {
+                let stepped = prev.saturating_add(max_step_up).min(target_duty);
+                apply_min_speed(stepped)
+            }
+            Some(prev) if target_duty < prev => {
+                let stepped = prev.saturating_sub(max_step_down).max(target_duty);
+                let floored = apply_min_speed(stepped);
+                if target_duty == 0 && floored > stepped {
+                    0
+                } else {
+                    floored
+                }
+            }
+            Some(prev) => prev,
+        };
+        self.last_duty = Some(duty);
+        duty
     }
 }
 
-/// Piecewise-linear interpolation across an 8-point temperature-to-duty curve.
-pub fn evaluate_curve(temp_c: u64, temps: &[u8; 8], percents: &[u8; 8]) -> u8 {
-    let t = temp_c.min(u64::from(u8::MAX)) as u8;
-    if t <= temps[0] {
-        return percents[0];
+fn apply_min_speed(duty: u8) -> u8 {
+    if duty == 0 {
+        0
+    } else {
+        duty.clamp(MINIMUM_FAN_SPEED, 100)
     }
-    if t >= temps[7] {
-        return percents[7];
+}
+
+/// Precomputes a 256-entry lookup table using Fritsch-Carlson monotone piecewise
+/// cubic interpolation so transitions are smooth without overshooting segment bounds.
+fn build_smooth_lut(temps: &[u8; 8], percents: &[u8; 8]) -> [u8; 256] {
+    let mut lut = [0u8; 256];
+
+    let min_temp = temps[0] as usize;
+    let max_temp = temps[7] as usize;
+    let min_duty = apply_min_speed(percents[0].min(100));
+    let max_duty = apply_min_speed(percents[7].min(100));
+
+    lut[..=min_temp].fill(min_duty);
+    if max_temp < 255 {
+        lut[(max_temp + 1)..].fill(max_duty);
     }
 
-    for i in 1..8 {
-        if t <= temps[i] {
-            let span = i32::from(temps[i] - temps[i - 1]);
-            if span <= 0 {
-                return percents[i];
-            }
-            let offset = i32::from(t - temps[i - 1]);
-            let p0 = i32::from(percents[i - 1]);
-            let p1 = i32::from(percents[i]);
-            return (p0 + ((p1 - p0) * offset) / span).clamp(0, 100) as u8;
+    let mut dx = [0.0f32; 7];
+    let mut delta = [0.0f32; 7];
+    for k in 0..7 {
+        let span = temps[k + 1].saturating_sub(temps[k]) as f32;
+        dx[k] = span;
+        if span > 0.0 {
+            let p0 = percents[k].min(100) as f32;
+            let p1 = percents[k + 1].min(100) as f32;
+            delta[k] = (p1 - p0) / span;
         }
     }
 
-    percents[7]
+    let mut m = [0.0f32; 8];
+    m[0] = delta[0];
+    m[7] = delta[6];
+    for i in 1..7 {
+        if delta[i - 1] == 0.0 || delta[i] == 0.0 || (delta[i - 1] * delta[i]) < 0.0 {
+            m[i] = 0.0;
+        } else {
+            let w1 = 2.0 * dx[i] + dx[i - 1];
+            let w2 = dx[i] + 2.0 * dx[i - 1];
+            m[i] = (w1 + w2) / (w1 / delta[i - 1] + w2 / delta[i]);
+        }
+    }
+
+    for k in 0..7 {
+        if delta[k] == 0.0 {
+            m[k] = 0.0;
+            m[k + 1] = 0.0;
+        } else {
+            let alpha = m[k] / delta[k];
+            let beta = m[k + 1] / delta[k];
+            let sq_sum = alpha * alpha + beta * beta;
+            if sq_sum > 9.0 {
+                let tau = 3.0 / sq_sum.sqrt();
+                m[k] *= tau;
+                m[k + 1] *= tau;
+            }
+        }
+    }
+
+    for k in 0..7 {
+        let t0 = temps[k] as usize;
+        let t1 = temps[k + 1] as usize;
+        if t1 < t0 {
+            continue;
+        }
+        if t1 == t0 {
+            lut[t1] = apply_min_speed(percents[k + 1].min(100));
+            continue;
+        }
+
+        let p0 = percents[k].min(100) as f32;
+        let p1 = percents[k + 1].min(100) as f32;
+        let seg_min = p0.min(p1);
+        let seg_max = p0.max(p1);
+        let span = dx[k];
+
+        for (offset, slot) in lut[(t0 + 1)..=t1].iter_mut().enumerate() {
+            let u = (offset + 1) as f32 / span;
+            let u2 = u * u;
+            let u3 = u2 * u;
+
+            let h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
+            let h10 = u3 - 2.0 * u2 + u;
+            let h01 = -2.0 * u3 + 3.0 * u2;
+            let h11 = u3 - u2;
+
+            let val = h00 * p0 + h10 * span * m[k] + h01 * p1 + h11 * span * m[k + 1];
+            let bounded = val.clamp(seg_min, seg_max).clamp(0.0, 100.0);
+            *slot = apply_min_speed((bounded + 0.5) as u8);
+        }
+    }
+
+    lut
 }
 
 pub fn spawn_curve_loop(state: Arc<Mutex<DriverState>>, stop: Arc<AtomicBool>) -> JoinHandle<()> {
     thread::spawn(move || {
         while !stop.load(Ordering::Acquire) {
             {
-                let mut guard = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut guard = state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.apply_curves_tick();
             }
 
@@ -208,35 +360,90 @@ mod tests {
     use super::*;
 
     #[test]
-    fn evaluates_clamped_and_interpolated_points() {
-        let temps = [30, 40, 50, 60, 70, 80, 90, 100];
-        let percents = [0, 10, 25, 40, 55, 70, 85, 100];
+    fn curve_state_applies_hysteresis_on_cooling() {
+        let (temps, percents) = (
+            [30, 45, 55, 65, 75, 82, 90, 95],
+            [0, 30, 40, 55, 70, 85, 95, 100],
+        );
+        let mut state = CurveState::default();
 
-        assert_eq!(evaluate_curve(20, &temps, &percents), 0);
-        assert_eq!(evaluate_curve(30, &temps, &percents), 0);
-        assert_eq!(evaluate_curve(35, &temps, &percents), 5);
-        assert_eq!(evaluate_curve(45, &temps, &percents), 17);
-        assert_eq!(evaluate_curve(100, &temps, &percents), 100);
-        assert_eq!(evaluate_curve(115, &temps, &percents), 100);
+        // Initial sample applies immediately: temps[2] = 55 C -> 40%.
+        assert_eq!(
+            state.evaluate_with_limits(55, &temps, &percents, 100, 100),
+            40
+        );
+        // Rising temperature to 60 C applies immediately without slew limiting: 60 C -> 47%.
+        assert_eq!(
+            state.evaluate_with_limits(60, &temps, &percents, 100, 100),
+            47
+        );
+        // Drops smaller than DEFAULT_HYSTERESIS_C (3 C) hold at 60 C -> 47%.
+        assert_eq!(
+            state.evaluate_with_limits(59, &temps, &percents, 100, 100),
+            47
+        );
+        assert_eq!(
+            state.evaluate_with_limits(58, &temps, &percents, 100, 100),
+            47
+        );
+        // Drop of DEFAULT_HYSTERESIS_C (60 - 57 = 3 > 2) steps down to 59 C -> 46%.
+        assert_eq!(
+            state.evaluate_with_limits(57, &temps, &percents, 100, 100),
+            46
+        );
+        // Further drop (59 - 55 = 4 > 2) steps down to 57 C -> 43%.
+        assert_eq!(
+            state.evaluate_with_limits(55, &temps, &percents, 100, 100),
+            43
+        );
+        // Input above u8::MAX saturates to 255 -> 100%.
+        assert_eq!(
+            state.evaluate_with_limits(300, &temps, &percents, 100, 100),
+            100
+        );
+        // Drop within deadband from held_temp (255 - 253 = 2) holds at 255 -> 100%.
+        assert_eq!(
+            state.evaluate_with_limits(253, &temps, &percents, 100, 100),
+            100
+        );
+        // Drop of 3 C from held_temp (255 - 252 = 3 > 2) steps down to 254 -> 100%.
+        assert_eq!(
+            state.evaluate_with_limits(252, &temps, &percents, 100, 100),
+            100
+        );
     }
 
     #[test]
-    fn curve_state_applies_hysteresis_on_cooling() {
-        let (temps, percents) = DEFAULT_CURVE;
+    fn curve_state_limits_duty_slew_rate() {
+        let (temps, percents) = (
+            [30, 45, 55, 65, 75, 82, 90, 95],
+            [0, 30, 40, 55, 70, 85, 95, 100],
+        );
         let mut state = CurveState::default();
 
-        // Initial sample applies immediately.
-        assert_eq!(state.evaluate(55, &temps, &percents), 40);
-        // Rising temperature updates immediately: 40 + (15 * 5) / 10 = 47.
-        assert_eq!(state.evaluate(60, &temps, &percents), 47);
-        // Drops smaller than DEFAULT_HYSTERESIS_C (3 C) hold at 60 C (47%).
-        assert_eq!(state.evaluate(59, &temps, &percents), 47);
-        assert_eq!(state.evaluate(58, &temps, &percents), 47);
-        // Drop of exactly DEFAULT_HYSTERESIS_C (60 - 57 = 3) steps down: 40 + (15 * 2) / 10 = 43.
-        assert_eq!(state.evaluate(57, &temps, &percents), 43);
-        // Input above u8::MAX saturates to 255 -> 100%.
-        assert_eq!(state.evaluate(300, &temps, &percents), 100);
-        // Dropping from 255 to 253 (255 - 253 = 2 < 3) still holds at 255 -> 100%.
-        assert_eq!(state.evaluate(253, &temps, &percents), 100);
+        // Initial sample applies immediately: 55 C -> 40%.
+        assert_eq!(state.evaluate_with_limits(55, &temps, &percents, 5, 2), 40);
+        // Rising target (60 C -> 47%) ramps by MAX_DUTY_STEP_UP (+5%/s): 40 -> 45 -> 47%.
+        assert_eq!(state.evaluate_with_limits(60, &temps, &percents, 5, 2), 45);
+        assert_eq!(state.evaluate_with_limits(60, &temps, &percents, 5, 2), 47);
+        // Dropping to 55 C steps held_temp to 57 C (target 43%) and slews by MAX_DUTY_STEP_DOWN (-2%/s): 47 -> 45 -> 43%.
+        assert_eq!(state.evaluate_with_limits(55, &temps, &percents, 5, 2), 45);
+        assert_eq!(state.evaluate_with_limits(55, &temps, &percents, 5, 2), 43);
+        // Custom per-call limits apply the passed step bounds (75 C -> 70% at +10%/s, then -3%/s).
+        assert_eq!(state.evaluate_with_limits(75, &temps, &percents, 10, 3), 53);
+        assert_eq!(state.evaluate_with_limits(55, &temps, &percents, 10, 3), 50);
+    }
+
+    #[test]
+    fn build_smooth_lut_updates_duplicate_temperature_knots() {
+        let temps = [30, 30, 55, 55, 70, 80, 95, 95];
+        let percents = [0, 25, 40, 60, 75, 85, 90, 100];
+        let lut = build_smooth_lut(&temps, &percents);
+
+        assert_eq!(lut[29], 0);
+        assert_eq!(lut[30], 25);
+        assert_eq!(lut[55], 60);
+        assert_eq!(lut[95], 100);
+        assert_eq!(lut[96], 100);
     }
 }

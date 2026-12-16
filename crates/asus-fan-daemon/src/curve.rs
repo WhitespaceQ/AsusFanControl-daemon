@@ -244,16 +244,19 @@ fn apply_min_speed(duty: u8) -> u8 {
 /// Precomputes a 256-entry lookup table using Fritsch-Carlson monotone piecewise
 /// cubic interpolation so transitions are smooth without overshooting segment bounds.
 fn build_smooth_lut(temps: &[u8; 8], percents: &[u8; 8]) -> [u8; 256] {
+    debug_assert!(
+        temps.windows(2).all(|w| w[0] <= w[1]),
+        "temps must be sorted in non-decreasing order"
+    );
+
+    let clamp_duty = |p: u8| apply_min_speed(p.min(100));
     let mut lut = [0u8; 256];
 
     let min_temp = temps[0] as usize;
     let max_temp = temps[7] as usize;
-    let min_duty = apply_min_speed(percents[0].min(100));
-    let max_duty = apply_min_speed(percents[7].min(100));
-
-    lut[..=min_temp].fill(min_duty);
+    lut[..=min_temp].fill(clamp_duty(percents[0]));
     if max_temp < 255 {
-        lut[(max_temp + 1)..].fill(max_duty);
+        lut[(max_temp + 1)..].fill(clamp_duty(percents[7]));
     }
 
     let mut dx = [0.0f32; 7];
@@ -283,6 +286,7 @@ fn build_smooth_lut(temps: &[u8; 8], percents: &[u8; 8]) -> [u8; 256] {
 
     for k in 0..7 {
         if delta[k] == 0.0 {
+            // Already zeroed above; kept as a local division-by-zero guard.
             m[k] = 0.0;
             m[k + 1] = 0.0;
         } else {
@@ -304,7 +308,7 @@ fn build_smooth_lut(temps: &[u8; 8], percents: &[u8; 8]) -> [u8; 256] {
             continue;
         }
         if t1 == t0 {
-            lut[t1] = apply_min_speed(percents[k + 1].min(100));
+            lut[t1] = clamp_duty(percents[k + 1]);
             continue;
         }
 
@@ -313,6 +317,8 @@ fn build_smooth_lut(temps: &[u8; 8], percents: &[u8; 8]) -> [u8; 256] {
         let seg_min = p0.min(p1);
         let seg_max = p0.max(p1);
         let span = dx[k];
+        let m0_scaled = span * m[k];
+        let m1_scaled = span * m[k + 1];
 
         for (offset, slot) in lut[(t0 + 1)..=t1].iter_mut().enumerate() {
             let u = (offset + 1) as f32 / span;
@@ -324,9 +330,9 @@ fn build_smooth_lut(temps: &[u8; 8], percents: &[u8; 8]) -> [u8; 256] {
             let h01 = -2.0 * u3 + 3.0 * u2;
             let h11 = u3 - u2;
 
-            let val = h00 * p0 + h10 * span * m[k] + h01 * p1 + h11 * span * m[k + 1];
+            let val = h00 * p0 + h10 * m0_scaled + h01 * p1 + h11 * m1_scaled;
             let bounded = val.clamp(seg_min, seg_max).clamp(0.0, 100.0);
-            *slot = apply_min_speed((bounded + 0.5) as u8);
+            *slot = clamp_duty((bounded + 0.5) as u8);
         }
     }
 

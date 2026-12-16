@@ -452,4 +452,33 @@ mod tests {
         assert_eq!(lut[95], 100);
         assert_eq!(lut[96], 100);
     }
+
+    #[test]
+    fn build_smooth_lut_is_monotonic_and_bounded_between_knots() {
+        let temps = [20, 30, 45, 55, 70, 80, 95, 110];
+        let percents = [0, 5, 20, 45, 50, 80, 90, 100];
+        let lut = build_smooth_lut(&temps, &percents);
+
+        assert_eq!(lut[0], percents[0]);
+        assert_eq!(lut[temps[0] as usize], percents[0]);
+        assert_eq!(lut[temps[7] as usize], percents[7]);
+        assert_eq!(lut[255], percents[7]);
+
+        for i in 0..7 {
+            let min_percent = percents[i].min(percents[i + 1]);
+            let max_percent = percents[i].max(percents[i + 1]);
+            for temp in temps[i]..=temps[i + 1] {
+                let duty = lut[temp as usize];
+                assert!(
+                    (min_percent..=max_percent).contains(&duty),
+                    "{duty}% at {temp} C escaped knot bounds {min_percent}%..={max_percent}%"
+                );
+            }
+        }
+
+        assert!(
+            lut.windows(2).all(|pair| pair[0] <= pair[1]),
+            "increasing curve duties must not decrease as temperature rises"
+        );
+    }
 }

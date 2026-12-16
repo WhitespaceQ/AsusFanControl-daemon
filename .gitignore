@@ -2,3 +2,4 @@ target/
 **/*.rs.bk
 AsusWinIO64.dll
 Do-GithubRelease.ps1
+notes/

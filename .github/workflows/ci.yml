@@ -4,9 +4,17 @@ on:
   push:
     branches:
       - master
+      - "feat/**"
+      - "fix/**"
+      - "exp/**"
+      - "misc/**"
   pull_request:
     branches:
       - master
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.ref_name != 'master' }}
 
 permissions:
   contents: read

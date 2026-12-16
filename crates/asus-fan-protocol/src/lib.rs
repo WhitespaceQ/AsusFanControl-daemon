@@ -372,4 +372,37 @@ mod tests {
         let err = read_message::<_, Request>(&mut cursor).unwrap_err();
         assert!(matches!(err, ProtocolError::MessageTooLarge(_)));
     }
+
+    #[test]
+    fn parses_resume_policy_case_insensitively_and_rejects_unknown_values() {
+        assert_eq!("auto".parse::<ResumePolicy>().unwrap(), ResumePolicy::Auto);
+        assert_eq!("AUTO".parse::<ResumePolicy>().unwrap(), ResumePolicy::Auto);
+        assert_eq!(
+            "restore".parse::<ResumePolicy>().unwrap(),
+            ResumePolicy::Restore
+        );
+        assert_eq!(
+            "Restore".parse::<ResumePolicy>().unwrap(),
+            ResumePolicy::Restore
+        );
+        assert!(" restore ".parse::<ResumePolicy>().is_err());
+        assert!("".parse::<ResumePolicy>().is_err());
+        assert!("invalid".parse::<ResumePolicy>().is_err());
+    }
+
+    #[test]
+    fn reads_crlf_messages_and_rejects_unterminated_frames() {
+        let mut crlf = Cursor::new(b"{\"type\":\"ping\"}\r\n".to_vec());
+        assert_eq!(
+            read_message::<_, Request>(&mut crlf).unwrap(),
+            Some(Request::Ping)
+        );
+        assert_eq!(read_message::<_, Request>(&mut crlf).unwrap(), None);
+
+        let mut unterminated = Cursor::new(b"{\"type\":\"ping\"}".to_vec());
+        assert!(matches!(
+            read_message::<_, Request>(&mut unterminated).unwrap_err(),
+            ProtocolError::UnexpectedEof
+        ));
+    }
 }

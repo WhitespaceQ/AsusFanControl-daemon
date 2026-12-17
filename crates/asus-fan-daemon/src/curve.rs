@@ -209,7 +209,6 @@ impl CurveState {
             Some(prev) => prev,
         };
 
-        self.held_temp = Some(effective_temp);
         let target_duty = lut[effective_temp as usize];
         let duty = match self.last_duty {
             None => target_duty,
@@ -228,6 +227,7 @@ impl CurveState {
             }
             Some(prev) => prev,
         };
+        self.held_temp = Some(effective_temp);
         self.last_duty = Some(duty);
         duty
     }
@@ -438,6 +438,21 @@ mod tests {
         // Custom per-call limits apply the passed step bounds (75 C -> 70% at +10%/s, then -3%/s).
         assert_eq!(state.evaluate_with_limits(75, &temps, &percents, 10, 3), 53);
         assert_eq!(state.evaluate_with_limits(55, &temps, &percents, 10, 3), 50);
+    }
+
+    #[test]
+    fn curve_cache_lut_is_256_bytes() {
+        // Fails to compile if `CurveCache.lut` changes from `[u8; 256]`
+        // (for example, to `[u8; 101]`, `Vec<u8>`, or `Box<[u8; 256]>`).
+        let _: fn(CurveCache) -> [u8; 256] = |c| c.lut;
+
+        // Exercise the upper clamped indices (`255` and `u64::MAX`) against the 256-entry table.
+        let temps = [30, 45, 55, 65, 75, 82, 90, 95];
+        let percents = [0, 30, 40, 55, 70, 85, 95, 100];
+        let mut state = CurveState::default();
+        let at_255 = state.evaluate(u64::from(u8::MAX), &temps, &percents);
+        let at_max = state.evaluate(u64::MAX, &temps, &percents);
+        assert_eq!(at_max, at_255);
     }
 
     #[test]

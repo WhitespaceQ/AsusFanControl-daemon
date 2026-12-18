@@ -6,6 +6,10 @@ use crate::service_mgr::{
 };
 use asus_fan_protocol::{Request, Response, ResumePolicy, SERVICE_NAME};
 use serde::Serialize;
+use std::env;
+use std::ffi::OsStr;
+use std::path::Path;
+use std::sync::LazyLock;
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -58,8 +62,70 @@ fn print_json<T: Serialize>(value: &T) {
     println!("{}", serde_json::to_string_pretty(value).unwrap());
 }
 
+const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
+static PROGRAM_NAME: LazyLock<String> = LazyLock::new(|| {
+    resolve_program_name(env::args_os().next().as_deref(), env!("CARGO_BIN_NAME"))
+});
+
+fn is_safe_program_name(name: &str) -> bool {
+    !name.starts_with('-')
+        && name.as_bytes().iter().any(u8::is_ascii_alphanumeric)
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn resolve_program_name(arg0: Option<&OsStr>, fallback: &str) -> String {
+    arg0.and_then(|arg| Path::new(arg).file_name())
+        .and_then(OsStr::to_str)
+        .filter(|name| is_safe_program_name(name))
+        .unwrap_or(fallback)
+        .to_owned()
+}
+
+/// Rejects daemon connections whose reported version differs from `cli_version`.
+fn check_daemon_version(daemon_version: &str, cli_version: &str) -> Result<(), String> {
+    let program_name = PROGRAM_NAME.as_str();
+    if daemon_version != cli_version {
+        return Err(format!(
+            "daemon version (v{daemon_version}) does not match CLI version (v{cli_version})\n\
+            Please use a matching version of asus-fan-cli and asus-fan-daemon.\n\
+            Uninstall current daemon by running {program_name} service uninstall\n"
+        ));
+    }
+    Ok(())
+}
+
+/// Connects to the daemon pipe, sends `Request::Ping` (`Status`), and verifies the version matches.
+fn connect_client(pipe: &str) -> Result<(PipeClient, Response), String> {
+    connect_client_with(pipe, PipeClient::connect, PipeClient::send)
+}
+
+fn connect_client_with<Client, ConnectErr, SendErr>(
+    pipe: &str,
+    connect: impl FnOnce(&str) -> Result<Client, ConnectErr>,
+    send: impl FnOnce(&mut Client, &Request) -> Result<Response, SendErr>,
+) -> Result<(Client, Response), String>
+where
+    ConnectErr: ToString,
+    SendErr: ToString,
+{
+    let mut client = connect(pipe).map_err(|e| e.to_string())?;
+    let status = send(&mut client, &Request::Ping).map_err(|e| e.to_string())?;
+    match &status {
+        Response::Pong { version, .. } => check_daemon_version(version, CLI_VERSION)?,
+        Response::Error { code, message } => {
+            return Err(format!(
+                "daemon error during version check ({code:?}): {message}"
+            ));
+        }
+        _ => return Err("unexpected response to Ping during version check".into()),
+    }
+    Ok((client, status))
+}
+
 pub(crate) fn run_legacy(cli: &Cli, order: &[LegacyFlag]) -> Result<(), String> {
-    let mut client = PipeClient::connect(&cli.pipe).map_err(|e| e.to_string())?;
+    let (mut client, _) = connect_client(&cli.pipe)?;
     let mut json_items = Vec::new();
 
     for flag in order {
@@ -296,7 +362,7 @@ pub(crate) fn run_subcommand(cmd: Command, pipe: &str, json: bool) -> Result<(),
         return run_service_action(action, pipe, json);
     }
 
-    let mut client = PipeClient::connect(pipe).map_err(|e| e.to_string())?;
+    let (mut client, status) = connect_client(pipe)?;
     match cmd {
         Command::Speeds => match client
             .send(&Request::GetFanSpeeds)
@@ -404,7 +470,7 @@ pub(crate) fn run_subcommand(cmd: Command, pipe: &str, json: bool) -> Result<(),
                 }
             }
         }
-        Command::Status => match client.send(&Request::Ping).map_err(|e| e.to_string())? {
+        Command::Status => match status {
             Response::Pong {
                 version,
                 fan_count,
@@ -548,4 +614,166 @@ fn run_curve_action(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use asus_fan_protocol::ErrorCode;
+
+    struct FakeClient {
+        id: u8,
+    }
+
+    fn make_pong(version: &str) -> Response {
+        Response::Pong {
+            version: version.to_string(),
+            fan_count: 2,
+            mock_mode: true,
+            resume_policy: ResumePolicy::Auto,
+        }
+    }
+
+    #[test]
+    fn connect_client_returns_client_and_pong_when_version_matches() {
+        let mut seen_pipe = None;
+        let mut send_count = 0usize;
+        let expected_status = make_pong(CLI_VERSION);
+
+        let result = connect_client_with(
+            r"\\.\pipe\test-pipe",
+            |pipe: &str| {
+                seen_pipe = Some(pipe.to_string());
+                Ok::<_, String>(FakeClient { id: 1 })
+            },
+            |client: &mut FakeClient, req: &Request| {
+                assert_eq!(req, &Request::Ping);
+                send_count += 1;
+                client.id = 99;
+                Ok::<_, String>(expected_status.clone())
+            },
+        );
+
+        let (client, status) = result.unwrap_or_else(|e| panic!("expected Ok, got Err({e})"));
+
+        assert_eq!(seen_pipe.as_deref(), Some(r"\\.\pipe\test-pipe"));
+        assert_eq!(send_count, 1);
+        assert_eq!(client.id, 99);
+        assert_eq!(status, expected_status);
+    }
+
+    #[test]
+    fn connect_client_propagates_connect_error_without_sending() {
+        let mut send_called = false;
+
+        let result = connect_client_with(
+            r"\\.\pipe\missing",
+            |_pipe: &str| Err::<FakeClient, _>("pipe not found"),
+            |_client: &mut FakeClient, _req: &Request| {
+                send_called = true;
+                Ok::<_, String>(make_pong(CLI_VERSION))
+            },
+        );
+
+        assert_eq!(result.err().as_deref(), Some("pipe not found"));
+        assert!(!send_called);
+    }
+
+    #[test]
+    fn connect_client_propagates_send_error() {
+        let result = connect_client_with(
+            r"\\.\pipe\test-pipe",
+            |_pipe: &str| Ok::<_, String>(FakeClient { id: 1 }),
+            |_client: &mut FakeClient, req: &Request| {
+                assert_eq!(req, &Request::Ping);
+                Err::<Response, _>("broken pipe")
+            },
+        );
+
+        assert_eq!(result.err().as_deref(), Some("broken pipe"));
+    }
+
+    #[test]
+    fn connect_client_rejects_unexpected_response_variant() {
+        let result = connect_client_with(
+            r"\\.\pipe\test-pipe",
+            |_pipe: &str| Ok::<_, String>(FakeClient { id: 1 }),
+            |_client: &mut FakeClient, req: &Request| {
+                assert_eq!(req, &Request::Ping);
+                Ok::<_, String>(Response::Ok)
+            },
+        );
+
+        assert_eq!(
+            result.err().as_deref(),
+            Some("unexpected response to Ping during version check")
+        );
+    }
+
+    #[test]
+    fn connect_client_propagates_daemon_error_response() {
+        let result = connect_client_with(
+            r"\\.\pipe\test-pipe",
+            |_pipe: &str| Ok::<_, String>(FakeClient { id: 1 }),
+            |_client: &mut FakeClient, req: &Request| {
+                assert_eq!(req, &Request::Ping);
+                Ok::<_, String>(Response::Error {
+                    code: ErrorCode::DriverError,
+                    message: "driver unavailable".into(),
+                })
+            },
+        );
+
+        assert_eq!(
+            result.err().as_deref(),
+            Some("daemon error during version check (DriverError): driver unavailable")
+        );
+    }
+
+    #[test]
+    fn connect_client_propagates_version_mismatch_with_correct_arg_order() {
+        let bad_version = format!("{CLI_VERSION}-mismatch");
+
+        let result = connect_client_with(
+            r"\\.\pipe\test-pipe",
+            |_pipe: &str| Ok::<_, String>(FakeClient { id: 1 }),
+            |_client: &mut FakeClient, req: &Request| {
+                assert_eq!(req, &Request::Ping);
+                Ok::<_, String>(make_pong(&bad_version))
+            },
+        );
+
+        let err = result.err().expect("expected version mismatch error");
+        assert!(err.contains(&format!("daemon version (v{bad_version})")));
+        assert!(err.contains(&format!("CLI version (v{CLI_VERSION})")));
+    }
+
+    #[test]
+    fn connect_client_ignores_non_version_pong_metadata() {
+        let pong = Response::Pong {
+            version: CLI_VERSION.to_string(),
+            fan_count: 0,
+            mock_mode: false,
+            resume_policy: ResumePolicy::Restore,
+        };
+
+        let result = connect_client_with(
+            r"\\.\pipe\test-pipe",
+            |_pipe: &str| Ok::<_, String>(FakeClient { id: 1 }),
+            |_client: &mut FakeClient, _req: &Request| Ok::<_, String>(pong.clone()),
+        );
+
+        assert_eq!(result.ok().map(|(_, status)| status), Some(pong));
+    }
+
+    #[test]
+    fn daemon_version_check_accepts_matching_and_rejects_mismatched_versions() {
+        assert!(check_daemon_version(CLI_VERSION, CLI_VERSION).is_ok());
+        assert!(check_daemon_version("0.4.0-beta", "0.4.0-beta").is_ok());
+
+        let err = check_daemon_version("0.3.0", "0.4.0-beta").unwrap_err();
+        assert!(err.contains("v0.3.0"), "{err}");
+        assert!(err.contains("v0.4.0-beta"), "{err}");
+        assert!(err.contains("matching version"), "{err}");
+    }
 }

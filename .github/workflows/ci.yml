@@ -8,6 +8,7 @@ on:
       - "fix/**"
       - "exp/**"
       - "misc/**"
+      - "refactor/**"
   pull_request:
     branches:
       - master

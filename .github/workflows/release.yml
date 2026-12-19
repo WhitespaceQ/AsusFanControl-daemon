@@ -84,4 +84,4 @@ jobs:
         run: |
           $zipFile = Get-Item -Path "dist/*.zip"
           $shaFile = Get-Item -Path "dist/*.zip.sha256"
-          gh release create "${{ github.ref_name }}" $zipFile.FullName $shaFile.FullName --generate-notes
+          gh release create $env:GITHUB_REF_NAME $zipFile.FullName $shaFile.FullName --generate-notes

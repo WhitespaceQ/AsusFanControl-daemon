@@ -1,4 +1,4 @@
-use asus_fan_protocol::{read_message, write_message, ErrorCode, ProtocolError, Request, Response};
+use asus_fan_protocol::{ErrorCode, ProtocolError, Request, Response, read_message, write_message};
 use std::fs::File;
 use std::io::{self, BufReader};
 use std::os::windows::io::FromRawHandle;
@@ -7,8 +7,8 @@ use std::thread;
 use std::time::Duration;
 use thiserror::Error;
 use windows_sys::Win32::Foundation::{
-    GetLastError, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, GENERIC_READ,
-    GENERIC_WRITE, INVALID_HANDLE_VALUE,
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE,
+    GetLastError, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_NONE, OPEN_EXISTING};
 use windows_sys::Win32::System::Pipes::WaitNamedPipeW;

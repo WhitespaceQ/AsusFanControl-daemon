@@ -1,7 +1,7 @@
 use crate::finder::{
-    copy_handle_to_dir, find_asus_winio64_candidates, same_file_identity, DLL_NAME,
+    DLL_NAME, copy_handle_to_dir, find_asus_winio64_candidates, same_file_identity,
 };
-use crate::verify_signature::{verify_and_open, SignatureError};
+use crate::verify_signature::{SignatureError, verify_and_open};
 use asus_fan_protocol::{ResumePolicy, SERVICE_NAME};
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -26,7 +26,9 @@ const DAEMON_EXE_NAME: &str = "asus-fan-daemon.exe";
 pub enum ServiceMgrError {
     #[error("daemon executable not found at {0}")]
     DaemonExeNotFound(PathBuf),
-    #[error("required driver DLL not found at {0} (place AsusWinIO64.dll alongside asus-fan-daemon.exe, install the ASUS drivers, or pass --mock)")]
+    #[error(
+        "required driver DLL not found at {0} (place AsusWinIO64.dll alongside asus-fan-daemon.exe, install the ASUS drivers, or pass --mock)"
+    )]
     DllNotFound(PathBuf),
     #[error("failed to open driver DLL at {0}: {1}")]
     DllAccessFailed(PathBuf, #[source] io::Error),
@@ -34,7 +36,9 @@ pub enum ServiceMgrError {
     LocalDllAccessFailed(PathBuf, #[source] io::Error),
     #[error("driver DLL at {0} failed signature verification: {1}")]
     DllSignatureInvalid(PathBuf, #[source] SignatureError),
-    #[error("local driver DLL at {0} failed signature verification: {1} (rename {0} to {0}.bak and try again)")]
+    #[error(
+        "local driver DLL at {0} failed signature verification: {1} (rename {0} to {0}.bak and try again)"
+    )]
     LocalDllSignatureInvalid(PathBuf, #[source] SignatureError),
     #[error("Windows service manager error: {0}")]
     WinService(#[from] windows_service::Error),

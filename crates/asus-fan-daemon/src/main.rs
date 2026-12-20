@@ -5,15 +5,15 @@ mod server;
 mod service;
 
 use crate::pipe::ShutdownSignal;
-use crate::server::{run_server_with_state, DriverState, DEFAULT_RESUME_SETTLE_DELAY};
-use crate::service::{make_driver_factory, run_windows_service, DaemonConfig};
-use asus_fan_protocol::{ResumePolicy, DEFAULT_PIPE_NAME};
+use crate::server::{DEFAULT_RESUME_SETTLE_DELAY, DriverState, run_server_with_state};
+use crate::service::{DaemonConfig, make_driver_factory, run_windows_service};
+use asus_fan_protocol::{DEFAULT_PIPE_NAME, ResumePolicy};
 use clap::Parser;
 use std::sync::{Arc, Mutex, OnceLock};
-use windows_sys::core::BOOL;
 use windows_sys::Win32::System::Console::{
-    SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_C_EVENT, CTRL_SHUTDOWN_EVENT,
+    CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_SHUTDOWN_EVENT, SetConsoleCtrlHandler,
 };
+use windows_sys::core::BOOL;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -108,7 +108,7 @@ mod tests {
     use crate::security::to_wide_null;
     use crate::server::DriverFactory;
     use asus_fan_driver::{FanDriver, MockDriver};
-    use asus_fan_protocol::{read_message, write_message, ErrorCode, Request, Response};
+    use asus_fan_protocol::{ErrorCode, Request, Response, read_message, write_message};
     use std::fs::File;
     use std::io::BufReader;
     use std::os::windows::io::FromRawHandle;
@@ -116,7 +116,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
     use windows_sys::Win32::Foundation::{
-        GetLastError, ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+        ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE, GetLastError, INVALID_HANDLE_VALUE,
     };
     use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_NONE, OPEN_EXISTING};
     use windows_sys::Win32::System::Pipes::WaitNamedPipeW;

@@ -1,4 +1,4 @@
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::fmt;
 use std::io::{self, BufRead, Write};
 use std::str::FromStr;
@@ -302,12 +302,14 @@ mod tests {
 
     #[test]
     fn rejects_invalid_percent() {
-        assert!(Request::SetFanSpeed {
-            fan_index: 0,
-            percent: 100
-        }
-        .validate()
-        .is_ok());
+        assert!(
+            Request::SetFanSpeed {
+                fan_index: 0,
+                percent: 100
+            }
+            .validate()
+            .is_ok()
+        );
 
         let err = Request::SetFanSpeed {
             fan_index: 0,

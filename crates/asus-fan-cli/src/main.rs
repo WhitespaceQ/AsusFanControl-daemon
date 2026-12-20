@@ -6,7 +6,7 @@ mod safety;
 mod service_mgr;
 mod verify_signature;
 
-use crate::cli::{legacy_flag_order, Cli};
+use crate::cli::{Cli, legacy_flag_order};
 use crate::safety::MIN_SAFE_PERCENT;
 use clap::{CommandFactory, FromArgMatches};
 

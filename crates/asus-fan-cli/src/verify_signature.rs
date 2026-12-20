@@ -36,7 +36,8 @@ const MAX_ATTR_WCHARS: u32 = 4096;
 /// - Thumbprint, validity dates, issuer CA, `L`, and `S` are intentionally not
 ///   pinned so certificate renewals continue to pass.
 /// - Any other DLL signed by `ASUSTeK COMPUTER INC.` also satisfies `CN`/`O`/`C`;
-///   callers should pair this check with DriverStore-first lookup.
+///   `service_mgr` checks a local DLL beside the daemon first (failing fast if
+///   present and invalid), so ensure the daemon directory is admin-controlled.
 const EXPECTED_SUBJECT_ATTRS: &[(&str, &[u8], &str)] = &[
     ("CN", b"2.5.4.3\0", "ASUSTeK COMPUTER INC."),
     ("O", b"2.5.4.10\0", "ASUSTeK COMPUTER INC."),

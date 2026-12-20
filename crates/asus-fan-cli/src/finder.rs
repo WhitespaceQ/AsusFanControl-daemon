@@ -17,9 +17,14 @@ const DRIVER_DIR_PREFIX: &str = "asussci2.inf_amd64_";
 const DRIVER_SUBDIR: &str = "ASUSSystemAnalysis";
 const MAX_FALLBACK_DEPTH: usize = 6;
 const MAX_TEMP_ATTEMPTS: u32 = 64;
+const RESERVED_DEVICE_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL",
+    "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
 
 /// Returns candidate paths for `AsusWinIO64.dll` in preference order:
-/// 1. DriverStore matches (newest-first, deterministic path tie-break).
+/// 1. `DriverStore` matches (newest-first, deterministic path tie-break).
 /// 2. `ProgramFiles` and `ProgramFiles(x86)` matches (newest-first, deterministic path tie-break).
 ///
 /// `ProgramData` is intentionally excluded because default ACL inheritance under
@@ -31,11 +36,29 @@ pub(crate) fn find_asus_winio64_candidates() -> Vec<PathBuf> {
 }
 
 fn is_valid_dest_name(dest_name: &str) -> bool {
-    if dest_name.is_empty() || dest_name.contains(['/', '\\']) {
+    if dest_name.is_empty()
+        || dest_name.ends_with(['.', ' '])
+        || dest_name.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
+        || dest_name.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let stem = dest_name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(' ');
+    if RESERVED_DEVICE_NAMES
+        .iter()
+        .any(|reserved| stem.eq_ignore_ascii_case(reserved))
+    {
         return false;
     }
     let mut components = Path::new(dest_name).components();
-    matches!((components.next(), components.next()), (Some(Component::Normal(_)), None))
+    matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(_)), None)
+    )
 }
 
 struct TempFileGuard {
@@ -43,8 +66,12 @@ struct TempFileGuard {
 }
 
 impl TempFileGuard {
-    fn new(path: PathBuf) -> Self {
-        Self { path: Some(path) }
+    fn empty() -> Self {
+        Self { path: None }
+    }
+
+    fn arm(&mut self, path: PathBuf) {
+        self.path = Some(path);
     }
 
     fn disarm(&mut self) {
@@ -77,8 +104,11 @@ pub(crate) fn copy_handle_to_dir(
     src.seek(SeekFrom::Start(0))?;
 
     let pid = process::id();
+    // Declare guard before `tmp_file` so reverse drop order closes the handle
+    // before `TempFileGuard::drop` unlinks the temp file.
+    let mut guard = TempFileGuard::empty();
     let (tmp_path, mut tmp_file) = create_unique_temp_file(dest_dir, dest_name, pid)?;
-    let mut guard = TempFileGuard::new(tmp_path.clone());
+    guard.arm(tmp_path.clone());
 
     io::copy(src, &mut tmp_file)?;
     tmp_file.sync_all()?;
@@ -94,9 +124,15 @@ fn rename_replacing_readonly(tmp_path: &Path, dest_path: &Path) -> io::Result<()
     match fs::rename(tmp_path, dest_path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
-            let Ok(meta) = fs::metadata(dest_path) else {
+            // Avoid following symlinks so we never modify a symlink target's
+            // read-only bit. (A tiny race remains if `dest_path` is swapped to
+            // a symlink before the retry restore `set_permissions` call.)
+            let Ok(meta) = fs::symlink_metadata(dest_path) else {
                 return Err(err);
             };
+            if !meta.is_file() {
+                return Err(err);
+            }
             let mut perms = meta.permissions();
             if !perms.readonly() {
                 return Err(err);
@@ -135,7 +171,7 @@ fn create_unique_temp_file(
             .open(&tmp_path)
         {
             Ok(file) => return Ok((tmp_path, file)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
     }
@@ -147,7 +183,7 @@ fn create_unique_temp_file(
 
 fn file_identity(file: &File) -> io::Result<(u32, u32, u32)> {
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { zeroed() };
-    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle().cast(), &mut info) };
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle().cast(), &raw mut info) };
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -172,8 +208,7 @@ pub(crate) fn same_file_identity(src: &File, dest_path: &Path) -> io::Result<boo
 fn windows_dir() -> PathBuf {
     env::var_os("SystemRoot")
         .or_else(|| env::var_os("windir"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
 }
 
 fn push_candidate(out: &mut Vec<(SystemTime, PathBuf)>, candidate: PathBuf, meta: &Metadata) {
@@ -262,10 +297,27 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<(SystemTime, PathBuf)>) {
 mod tests {
     use super::*;
     use std::io::Write;
+    use std::ops::Deref;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
 
-    fn make_temp_dir(label: &str) -> PathBuf {
+    struct TestTempDir(PathBuf);
+
+    impl Deref for TestTempDir {
+        type Target = Path;
+
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl Drop for TestTempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn make_temp_dir(label: &str) -> TestTempDir {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = env::temp_dir().join(format!(
@@ -274,12 +326,13 @@ mod tests {
             label
         ));
         fs::create_dir_all(&dir).expect("create temp dir");
-        dir
+        TestTempDir(dir)
     }
 
     #[test]
     fn validates_dest_name_as_single_normal_component() {
         assert!(is_valid_dest_name(DLL_NAME));
+        assert!(is_valid_dest_name("console.dll"));
         assert!(!is_valid_dest_name(""));
         assert!(!is_valid_dest_name("."));
         assert!(!is_valid_dest_name(".."));
@@ -287,6 +340,17 @@ mod tests {
         assert!(!is_valid_dest_name(r"sub\AsusWinIO64.dll"));
         assert!(!is_valid_dest_name(r"\AsusWinIO64.dll"));
         assert!(!is_valid_dest_name("C:AsusWinIO64.dll"));
+        assert!(!is_valid_dest_name("foo:stream"));
+        assert!(!is_valid_dest_name("foo\0bar"));
+        assert!(!is_valid_dest_name("foo\nbar"));
+        assert!(!is_valid_dest_name("foo<bar>.dll"));
+        assert!(!is_valid_dest_name("foo."));
+        assert!(!is_valid_dest_name("foo "));
+        assert!(!is_valid_dest_name("CON"));
+        assert!(!is_valid_dest_name("nul"));
+        assert!(!is_valid_dest_name("com1.dll"));
+        assert!(!is_valid_dest_name("lpt9.dll"));
+        assert!(!is_valid_dest_name("CON .dll"));
     }
 
     #[test]
@@ -336,14 +400,11 @@ mod tests {
         assert_eq!(copied, existing_dst);
         assert_eq!(fs::read(&copied).expect("read dst"), b"new-dll-payload");
 
-        let entries: Vec<_> = fs::read_dir(&dst_dir)
+        let entries: Vec<_> = fs::read_dir(&*dst_dir)
             .expect("read dst_dir")
             .map(|e| e.expect("entry").file_name())
             .collect();
         assert_eq!(entries, vec![std::ffi::OsString::from(DLL_NAME)]);
-
-        let _ = fs::remove_dir_all(&src_dir);
-        let _ = fs::remove_dir_all(&dst_dir);
     }
 
     #[test]
@@ -355,8 +416,6 @@ mod tests {
 
         let err = copy_handle_to_dir(&mut src_file, &dir, r"..\escape.dll").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -374,8 +433,6 @@ mod tests {
         let mut src_file = File::open(&src_path).expect("open src");
         let copied = copy_handle_to_dir(&mut src_file, &dir, DLL_NAME).expect("replace readonly");
         assert_eq!(fs::read(&copied).expect("read dst"), b"updated");
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -399,7 +456,5 @@ mod tests {
         assert!(same_file_identity(&src_file, &src_path).expect("same path"));
         assert!(same_file_identity(&src_file, &link_path).expect("hard link"));
         assert!(!same_file_identity(&src_file, &copy_path).expect("distinct copy"));
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }

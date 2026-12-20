@@ -215,42 +215,39 @@ mod tests {
     }
 
     #[test]
+    fn expected_subject_attrs_match_asus_identity() {
+        let expected: &[(&str, &[u8], &str)] = &[
+            ("CN", b"2.5.4.3\0", "ASUSTeK COMPUTER INC."),
+            ("O", b"2.5.4.10\0", "ASUSTeK COMPUTER INC."),
+            ("C", b"2.5.4.6\0", "TW"),
+        ];
+        assert_eq!(EXPECTED_SUBJECT_ATTRS, expected);
+    }
+
+    #[test]
     fn validate_subject_attr_enforces_exact_match() {
-        assert!(validate_subject_attr(
-            "CN",
-            "ASUSTeK COMPUTER INC.".to_string(),
-            "ASUSTeK COMPUTER INC."
-        )
-        .is_ok());
+        for &(label, _oid, expected) in EXPECTED_SUBJECT_ATTRS {
+            assert!(validate_subject_attr(label, expected.to_string(), expected).is_ok());
 
-        for bad in [
-            "asustek computer inc.",
-            "ASUSTeK COMPUTER INC. ",
-            " ASUSTeK COMPUTER INC.",
-            "ASUSTeK COMPUTER INC.\0",
-            "Evil ASUSTeK COMPUTER INC.",
-            "ASUSTeK COMPUTER INC. Evil",
-        ] {
-            let err =
-                validate_subject_attr("CN", bad.to_string(), "ASUSTeK COMPUTER INC.").unwrap_err();
-            assert!(
-                matches!(err, SignatureError::UnexpectedSigner { field: "CN", ref actual } if actual == bad),
-                "unexpected error for {bad:?}: {err:?}"
-            );
+            for bad in [
+                expected.to_ascii_lowercase(),
+                format!("{expected} "),
+                format!(" {expected}"),
+                format!("{expected}\0"),
+                format!("Evil {expected}"),
+                format!("{expected} Evil"),
+            ] {
+                let err = validate_subject_attr(label, bad.clone(), expected).unwrap_err();
+                assert!(
+                    matches!(
+                        err,
+                        SignatureError::UnexpectedSigner { field, ref actual }
+                        if field == label && actual == &bad
+                    ),
+                    "unexpected error for {label}={bad:?}: {err:?}"
+                );
+            }
         }
-
-        let o_err = validate_subject_attr("O", "Other Corp".to_string(), "ASUSTeK COMPUTER INC.")
-            .unwrap_err();
-        assert!(matches!(
-            o_err,
-            SignatureError::UnexpectedSigner { field: "O", .. }
-        ));
-
-        let c_err = validate_subject_attr("C", "US".to_string(), "TW").unwrap_err();
-        assert!(matches!(
-            c_err,
-            SignatureError::UnexpectedSigner { field: "C", .. }
-        ));
     }
 
     #[test]

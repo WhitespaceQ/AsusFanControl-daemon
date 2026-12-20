@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.2"
+version = "0.4.3-beta"
 edition = "2021"
 license = "MIT"
 rust-version = "1.100.0"
@@ -24,8 +24,15 @@ serde_json = { version = "1", default-features = false, features = ["std"] }
 thiserror = "2"
 windows-service = "0.8"
 windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    # Required by windows-sys 0.61 to expose WTHelperProvDataFromStateData
+    # and WTHelperGetProvSignerFromChain in Win32_Security_WinTrust.
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_IO",

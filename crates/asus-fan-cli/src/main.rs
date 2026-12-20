@@ -1,10 +1,12 @@
 mod cli;
 mod client;
 mod commands;
+mod finder;
 mod safety;
 mod service_mgr;
+mod verify_signature;
 
-use crate::cli::{Cli, legacy_flag_order};
+use crate::cli::{legacy_flag_order, Cli};
 use crate::safety::MIN_SAFE_PERCENT;
 use clap::{CommandFactory, FromArgMatches};
 

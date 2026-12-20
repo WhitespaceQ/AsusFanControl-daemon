@@ -2,8 +2,9 @@ use crate::finder::{copy_handle_to_dir, find_asus_winio64_candidates, same_file_
 use crate::verify_signature::{verify_and_open, SignatureError};
 use asus_fan_protocol::{ResumePolicy, SERVICE_NAME};
 use std::ffi::OsString;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -12,6 +13,7 @@ use windows_service::service::{
     ServiceAccess, ServiceErrorControl, ServiceInfo, ServiceStartType, ServiceState, ServiceType,
 };
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
 const SERVICE_DISPLAY_NAME: &str = "AsusFanControl Daemon";
 const SERVICE_DESCRIPTION: &str =
@@ -24,6 +26,8 @@ pub enum ServiceMgrError {
     DaemonExeNotFound(PathBuf),
     #[error("required driver DLL not found at {0} (place AsusWinIO64.dll alongside asus-fan-daemon.exe, install the ASUS drivers, or pass --mock)")]
     DllNotFound(PathBuf),
+    #[error("failed to open driver DLL at {0}: {1}")]
+    DllAccessFailed(PathBuf, #[source] io::Error),
     #[error("driver DLL at {0} failed signature verification: {1}")]
     DllSignatureInvalid(PathBuf, #[source] SignatureError),
     #[error("Windows service manager error: {0}")]
@@ -68,7 +72,12 @@ pub fn install_service(
         let local_dll = daemon_dir.join(DLL_NAME);
 
         let mut candidates = find_asus_winio64_candidates();
-        if local_dll.is_file() && !candidates.iter().any(|p| p == &local_dll) {
+        let local_lossy = local_dll.to_string_lossy();
+        if local_dll.is_file()
+            && !candidates
+                .iter()
+                .any(|p| p.to_string_lossy().eq_ignore_ascii_case(&local_lossy))
+        {
             candidates.push(local_dll.clone());
         }
 
@@ -78,13 +87,25 @@ pub fn install_service(
         for candidate in candidates {
             match verify_and_open(&candidate) {
                 Ok(mut verified_file) => {
-                    if !same_file_identity(&verified_file, &local_dll)?
-                        && !contents_equal(&mut verified_file, &local_dll)?
-                    {
+                    if same_file_identity(&verified_file, &local_dll)? {
+                        eprintln!(
+                            "Signature check passed for {} (already in place)",
+                            candidate.display()
+                        );
+                    } else if contents_equal(&mut verified_file, &local_dll)? {
+                        eprintln!(
+                            "Signature check passed for {} (local copy already matches, skipped copy)",
+                            candidate.display()
+                        );
+                    } else {
                         eprintln!("Found {}", candidate.display());
-                        copy_handle_to_dir(&mut verified_file, daemon_dir, DLL_NAME)?;
+                        let copied = copy_handle_to_dir(&mut verified_file, daemon_dir, DLL_NAME)?;
+                        eprintln!(
+                            "Signature check passed for {} (copied to {})",
+                            candidate.display(),
+                            copied.display()
+                        );
                     }
-                    eprintln!("Signature check passed for {}", candidate.display());
                     resolved = true;
                     break;
                 }
@@ -97,6 +118,9 @@ pub fn install_service(
 
         if !resolved {
             return match last_failure {
+                Some((path, SignatureError::Io(err))) => {
+                    Err(ServiceMgrError::DllAccessFailed(path, err))
+                }
                 Some((path, err)) => Err(ServiceMgrError::DllSignatureInvalid(path, err)),
                 None => Err(ServiceMgrError::DllNotFound(local_dll)),
             };
@@ -206,10 +230,12 @@ fn daemon_dir(exe_path: &Path) -> &Path {
 fn read_chunk(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
     let mut filled = 0;
     while filled < buf.len() {
-        let n = file.read(&mut buf[filled..])?;
-        if n == 0 {
-            break;
-        }
+        let n = match file.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
         filled += n;
     }
     Ok(filled)
@@ -218,7 +244,11 @@ fn read_chunk(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
 /// Returns `Ok(true)` if `dest_path` exists and has the exact same length and
 /// byte contents as `src`. Returns `Ok(false)` if `dest_path` does not exist.
 fn contents_equal(src: &mut File, dest_path: &Path) -> io::Result<bool> {
-    let mut dest = match File::open(dest_path) {
+    let mut dest = match OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(dest_path)
+    {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
@@ -266,9 +296,26 @@ fn wait_for_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ops::Deref;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    fn make_temp_dir(label: &str) -> PathBuf {
+    struct TestTempDir(PathBuf);
+
+    impl Deref for TestTempDir {
+        type Target = Path;
+
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl Drop for TestTempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn make_temp_dir(label: &str) -> TestTempDir {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
@@ -277,7 +324,7 @@ mod tests {
             label
         ));
         std::fs::create_dir_all(&dir).expect("create temp dir");
-        dir
+        TestTempDir(dir)
     }
 
     #[test]
@@ -314,8 +361,6 @@ mod tests {
         a.seek(SeekFrom::End(0)).expect("seek end");
         assert!(contents_equal(&mut a, &b_path).expect("equal"));
         assert!(!contents_equal(&mut a, &c_path).expect("altered"));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -323,15 +368,33 @@ mod tests {
         let not_found = ServiceMgrError::DllNotFound(PathBuf::from(r"C:\bin\AsusWinIO64.dll"));
         let msg = not_found.to_string();
         assert!(msg.contains("--mock"), "{msg}");
-        assert!(msg.contains("install the ASUS drivers, or pass --mock"), "{msg}");
+        assert!(
+            msg.contains("install the ASUS drivers, or pass --mock"),
+            "{msg}"
+        );
+
+        let access_failed = ServiceMgrError::DllAccessFailed(
+            PathBuf::from(r"C:\bin\AsusWinIO64.dll"),
+            io::Error::new(io::ErrorKind::PermissionDenied, "sharing violation"),
+        );
+        let msg = access_failed.to_string();
+        assert!(
+            msg.contains("failed to open driver DLL at C:\\bin\\AsusWinIO64.dll: sharing violation"),
+            "{msg}"
+        );
 
         let invalid = ServiceMgrError::DllSignatureInvalid(
             PathBuf::from(r"C:\bin\AsusWinIO64.dll"),
             SignatureError::WinVerifyTrust {
-                status: 0x800B_0100u32 as i32,
+                status: i32::from_ne_bytes(0x800B_0100u32.to_ne_bytes()),
             },
         );
         let msg = invalid.to_string();
-        assert!(msg.contains("failed signature verification: WinVerifyTrust failed with status 0x800B0100"), "{msg}");
+        assert!(
+            msg.contains(
+                "failed signature verification: WinVerifyTrust failed with status 0x800B0100"
+            ),
+            "{msg}"
+        );
     }
 }

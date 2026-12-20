@@ -25,8 +25,8 @@ use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
 const MAX_ATTR_WCHARS: u32 = 4096;
 
-/// Expected Subject RDNs for ASUSTeK COMPUTER INC.
-/// Each OID is a NUL-terminated ASCII string passed to CertGetNameStringW.
+/// Expected Subject RDNs for `ASUSTeK COMPUTER INC.`.
+/// Each OID is a NUL-terminated ASCII string passed to `CertGetNameStringW`.
 ///
 /// Scope and trade-offs:
 /// - `CertGetNameStringW` checks only the first RDN matching each OID.
@@ -58,7 +58,7 @@ pub enum SignatureError {
 }
 
 /// Opens `path` with `FILE_SHARE_READ` and verifies that it carries a valid
-/// embedded Authenticode signature signed by ASUSTeK COMPUTER INC.
+/// embedded Authenticode signature signed by `ASUSTeK COMPUTER INC.`.
 ///
 /// Returning the verified open `File` handle allows callers to copy bytes
 /// without reopening the path (avoiding a TOCTOU window).
@@ -94,15 +94,19 @@ unsafe fn verify_embedded(wpath: &[u16], file: &File) -> Result<(), SignatureErr
 
     let mut data = base_data();
     data.dwUnionChoice = WTD_CHOICE_FILE;
-    data.Anonymous.pFile = &mut fi;
+    data.Anonymous.pFile = &raw mut fi;
     run_wvt(&mut data)
 }
 
-/// Runs WinVerifyTrust (verify, inspect leaf signer Subject RDNs, then close).
+/// Runs `WinVerifyTrust` (verify, inspect leaf signer Subject RDNs, then close).
 unsafe fn run_wvt(data: &mut WINTRUST_DATA) -> Result<(), SignatureError> {
     let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
     data.dwStateAction = WTD_STATEACTION_VERIFY;
-    let status = WinVerifyTrust(null_mut(), &mut action, (data as *mut WINTRUST_DATA).cast());
+    let status = WinVerifyTrust(
+        null_mut(),
+        &raw mut action,
+        core::ptr::from_mut::<WINTRUST_DATA>(data).cast(),
+    );
 
     // Copy hWVTStateData before DropGuard mutably borrows `data`.
     let state_data = data.hWVTStateData;
@@ -111,8 +115,8 @@ unsafe fn run_wvt(data: &mut WINTRUST_DATA) -> Result<(), SignatureError> {
         d.dwStateAction = WTD_STATEACTION_CLOSE;
         WinVerifyTrust(
             null_mut(),
-            &mut close_action,
-            (d as *mut WINTRUST_DATA).cast(),
+            &raw mut close_action,
+            core::ptr::from_mut::<WINTRUST_DATA>(d).cast(),
         );
     });
 
@@ -152,6 +156,20 @@ unsafe fn read_cert_attr(
         .map_err(|_| SignatureError::MissingSignerAttribute { field: label })
 }
 
+fn validate_subject_attr(
+    label: &'static str,
+    actual: String,
+    expected: &str,
+) -> Result<(), SignatureError> {
+    if actual != expected {
+        return Err(SignatureError::UnexpectedSigner {
+            field: label,
+            actual,
+        });
+    }
+    Ok(())
+}
+
 unsafe fn verify_signer_subject(state_data: HANDLE) -> Result<(), SignatureError> {
     if state_data.is_null() {
         return Err(SignatureError::MissingSignerData);
@@ -175,12 +193,7 @@ unsafe fn verify_signer_subject(state_data: HANDLE) -> Result<(), SignatureError
     let cert = (*prov_cert).pCert;
     for &(label, oid_nul, expected) in EXPECTED_SUBJECT_ATTRS {
         let actual = read_cert_attr(cert, label, oid_nul)?;
-        if actual != expected {
-            return Err(SignatureError::UnexpectedSigner {
-                field: label,
-                actual,
-            });
-        }
+        validate_subject_attr(label, actual, expected)?;
     }
 
     Ok(())
@@ -189,16 +202,66 @@ unsafe fn verify_signer_subject(state_data: HANDLE) -> Result<(), SignatureError
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    const TRUST_E_NOSIGNATURE: i32 = i32::from_ne_bytes(0x800B_0100u32.to_ne_bytes());
+
+    struct TestTempFile(PathBuf);
+
+    impl Drop for TestTempFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[test]
+    fn validate_subject_attr_enforces_exact_match() {
+        assert!(validate_subject_attr(
+            "CN",
+            "ASUSTeK COMPUTER INC.".to_string(),
+            "ASUSTeK COMPUTER INC."
+        )
+        .is_ok());
+
+        for bad in [
+            "asustek computer inc.",
+            "ASUSTeK COMPUTER INC. ",
+            " ASUSTeK COMPUTER INC.",
+            "ASUSTeK COMPUTER INC.\0",
+            "Evil ASUSTeK COMPUTER INC.",
+            "ASUSTeK COMPUTER INC. Evil",
+        ] {
+            let err = validate_subject_attr("CN", bad.to_string(), "ASUSTeK COMPUTER INC.")
+                .unwrap_err();
+            assert!(
+                matches!(err, SignatureError::UnexpectedSigner { field: "CN", ref actual } if actual == bad),
+                "unexpected error for {bad:?}: {err:?}"
+            );
+        }
+
+        let o_err =
+            validate_subject_attr("O", "Other Corp".to_string(), "ASUSTeK COMPUTER INC.")
+                .unwrap_err();
+        assert!(matches!(
+            o_err,
+            SignatureError::UnexpectedSigner { field: "O", .. }
+        ));
+
+        let c_err = validate_subject_attr("C", "US".to_string(), "TW").unwrap_err();
+        assert!(matches!(
+            c_err,
+            SignatureError::UnexpectedSigner { field: "C", .. }
+        ));
+    }
 
     #[test]
     fn rejects_unsigned_file_with_wvt_error() {
-        let path = std::env::temp_dir().join(format!(
+        let temp = TestTempFile(std::env::temp_dir().join(format!(
             "asus-fan-cli-unsigned-{}.dll",
             std::process::id()
-        ));
-        std::fs::write(&path, b"not a signed dll").expect("write temp file");
-        let err = verify_and_open(&path).unwrap_err();
-        let _ = std::fs::remove_file(&path);
+        )));
+        std::fs::write(&temp.0, b"not a signed dll").expect("write temp file");
+        let err = verify_and_open(&temp.0).unwrap_err();
         assert!(
             matches!(err, SignatureError::WinVerifyTrust { status } if status != 0),
             "unexpected error: {err:?}"
@@ -208,14 +271,21 @@ mod tests {
     #[test]
     fn rejects_microsoft_signed_system_dll() {
         let root = std::env::var_os("SystemRoot")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+            .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
         let kernel32 = root.join("System32").join("kernel32.dll");
-        let err = verify_and_open(&kernel32).unwrap_err();
-        assert!(
-            matches!(err, SignatureError::UnexpectedSigner { field: "CN", .. }),
-            "expected UnexpectedSigner for Microsoft-signed kernel32.dll, got: {err:?}"
-        );
+        match verify_and_open(&kernel32) {
+            Ok(_) => panic!("Microsoft-signed kernel32.dll must not verify"),
+            Err(SignatureError::UnexpectedSigner { field: "CN", .. }) => {}
+            Err(SignatureError::WinVerifyTrust { status }) if status == TRUST_E_NOSIGNATURE => {
+                eprintln!(
+                    "skipping CN mismatch assertion: {} has no embedded signature",
+                    kernel32.display()
+                );
+            }
+            Err(err) => panic!(
+                "expected UnexpectedSigner(CN) or TRUST_E_NOSIGNATURE for kernel32.dll, got: {err:?}"
+            ),
+        }
     }
 
     #[test]

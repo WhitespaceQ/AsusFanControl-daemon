@@ -4,7 +4,9 @@ Rust port of `AsusFanControl` that eliminates the UAC + `PsExec` workaround by s
 
 ## Notice Before Use
 
-You need to source your own `AsusWinIO64.dll` either from the original Karmel0x\AsusFanControl repository or from your own installation.
+AsusFanControl-daemon attempts to locate `AsusWinIO64.dll` automatically if you do not place a copy in the same directory as `asus-fan-daemon.exe`. To override this search, source `AsusWinIO64.dll` from your own installation and put it in that directory; the daemon uses your copy as long as it passes the Authenticode signature check.
+
+`AsusWinIO64.dll` is copyrighted by ASUSTeK COMPUTER INC. This project does not redistribute `AsusWinIO64.dll` and is not affiliated with or endorsed by ASUSTeK COMPUTER INC. All trademarks and brand names belong to their respective owners.
 
 ## Architecture
 

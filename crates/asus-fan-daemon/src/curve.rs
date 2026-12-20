@@ -95,11 +95,10 @@ pub fn set_curve_enabled(fan_index: u8, enabled: bool) -> Result<(), String> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if !enabled {
-        if let Some(curves) = guard.as_mut() {
-            if let Some(entry) = curves.get_mut(&fan_index) {
+        if let Some(curves) = guard.as_mut()
+            && let Some(entry) = curves.get_mut(&fan_index) {
                 entry.enabled = false;
             }
-        }
         return Ok(());
     }
 
@@ -120,12 +119,11 @@ pub fn disable_curve(fan_index: u8) -> bool {
     let mut guard = FAN_CURVES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(entry) = guard.as_mut().and_then(|curves| curves.get_mut(&fan_index)) {
-        if entry.enabled {
+    if let Some(entry) = guard.as_mut().and_then(|curves| curves.get_mut(&fan_index))
+        && entry.enabled {
             entry.enabled = false;
             return true;
         }
-    }
     false
 }
 

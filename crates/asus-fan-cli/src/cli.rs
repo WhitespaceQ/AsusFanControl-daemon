@@ -119,13 +119,11 @@ pub(crate) fn legacy_flag_order(matches: &ArgMatches) -> Vec<LegacyFlag> {
 
     let mut ordered = Vec::new();
     for (id, flag) in candidates {
-        if let Some(mut indices) = matches.indices_of(id) {
-            if let Some(first_idx) = indices.next() {
-                if matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine) {
+        if let Some(mut indices) = matches.indices_of(id)
+            && let Some(first_idx) = indices.next()
+                && matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine) {
                     ordered.push((first_idx, flag));
                 }
-            }
-        }
     }
     ordered.sort_by_key(|(idx, _)| *idx);
     ordered.into_iter().map(|(_, flag)| flag).collect()

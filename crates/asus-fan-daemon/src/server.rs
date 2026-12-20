@@ -152,13 +152,11 @@ impl DriverState {
     /// Runs after the OS wakes from sleep/hibernation (`PBT_APMRESUME*`).
     /// Always re-initializes the driver and pulses auto mode, then applies `resume_policy`.
     pub fn on_resume(&mut self) {
-        if !self.suspended {
-            if let Some(prev) = self.last_resume_at {
-                if prev.elapsed() < RESUME_DEDUP_WINDOW {
+        if !self.suspended
+            && let Some(prev) = self.last_resume_at
+                && prev.elapsed() < RESUME_DEDUP_WINDOW {
                     return;
                 }
-            }
-        }
         self.suspended = false;
         self.last_resume_at = Some(Instant::now());
         self.curve_states.clear();

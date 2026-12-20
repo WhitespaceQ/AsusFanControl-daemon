@@ -539,11 +539,10 @@ impl PipeListener {
         // Publish the replacement instance before handing this client off, so there is no
         // window in which no instance is listening. At capacity, `pending` stays empty and
         // the next `accept` blocks until a client disconnects.
-        if let Some(next_permit) = Slots::try_acquire(&self.slots) {
-            if let Ok(instance) = self.new_instance(next_permit) {
+        if let Some(next_permit) = Slots::try_acquire(&self.slots)
+            && let Ok(instance) = self.new_instance(next_permit) {
                 self.pending = Some(instance);
             }
-        }
 
         let stream = PipeStream::new(handle, self.shutdown.clone())?
             .with_frame_timeouts(self.idle_timeout, self.frame_timeout);

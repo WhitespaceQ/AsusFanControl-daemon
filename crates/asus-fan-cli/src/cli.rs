@@ -1,8 +1,8 @@
 use crate::safety::{
-    FanSetting, MIN_SAFE_PERCENT, check_manual_percent, parse_curve_percents, parse_curve_temps,
-    parse_percent,
+    check_manual_percent, parse_curve_percents, parse_curve_temps, parse_percent, FanSetting,
+    MIN_SAFE_PERCENT,
 };
-use asus_fan_protocol::{DEFAULT_PIPE_NAME, ResumePolicy};
+use asus_fan_protocol::{ResumePolicy, DEFAULT_PIPE_NAME};
 use clap::{ArgMatches, Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -414,17 +414,15 @@ mod tests {
         .unwrap();
         assert!(safe_cli.check_fan_speed_safety(40).is_ok());
 
-        assert!(
-            Cli::try_parse_from([
-                "asus-fan-cli",
-                "curve",
-                "set",
-                "0",
-                "40,40,55,65,75,82,90,100",
-                "0,15,30,45,60,75,90,100",
-            ])
-            .is_err()
-        );
+        assert!(Cli::try_parse_from([
+            "asus-fan-cli",
+            "curve",
+            "set",
+            "0",
+            "40,40,55,65,75,82,90,100",
+            "0,15,30,45,60,75,90,100",
+        ])
+        .is_err());
     }
 
     #[test]

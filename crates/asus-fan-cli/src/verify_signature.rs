@@ -231,17 +231,16 @@ mod tests {
             "Evil ASUSTeK COMPUTER INC.",
             "ASUSTeK COMPUTER INC. Evil",
         ] {
-            let err = validate_subject_attr("CN", bad.to_string(), "ASUSTeK COMPUTER INC.")
-                .unwrap_err();
+            let err =
+                validate_subject_attr("CN", bad.to_string(), "ASUSTeK COMPUTER INC.").unwrap_err();
             assert!(
                 matches!(err, SignatureError::UnexpectedSigner { field: "CN", ref actual } if actual == bad),
                 "unexpected error for {bad:?}: {err:?}"
             );
         }
 
-        let o_err =
-            validate_subject_attr("O", "Other Corp".to_string(), "ASUSTeK COMPUTER INC.")
-                .unwrap_err();
+        let o_err = validate_subject_attr("O", "Other Corp".to_string(), "ASUSTeK COMPUTER INC.")
+            .unwrap_err();
         assert!(matches!(
             o_err,
             SignatureError::UnexpectedSigner { field: "O", .. }
@@ -256,10 +255,9 @@ mod tests {
 
     #[test]
     fn rejects_unsigned_file_with_wvt_error() {
-        let temp = TestTempFile(std::env::temp_dir().join(format!(
-            "asus-fan-cli-unsigned-{}.dll",
-            std::process::id()
-        )));
+        let temp = TestTempFile(
+            std::env::temp_dir().join(format!("asus-fan-cli-unsigned-{}.dll", std::process::id())),
+        );
         std::fs::write(&temp.0, b"not a signed dll").expect("write temp file");
         let err = verify_and_open(&temp.0).unwrap_err();
         assert!(

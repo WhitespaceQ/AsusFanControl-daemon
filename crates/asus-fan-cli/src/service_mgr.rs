@@ -1,4 +1,6 @@
-use crate::finder::{copy_handle_to_dir, find_asus_winio64_candidates, same_file_identity, DLL_NAME};
+use crate::finder::{
+    copy_handle_to_dir, find_asus_winio64_candidates, same_file_identity, DLL_NAME,
+};
 use crate::verify_signature::{verify_and_open, SignatureError};
 use asus_fan_protocol::{ResumePolicy, SERVICE_NAME};
 use std::ffi::OsString;
@@ -379,7 +381,9 @@ mod tests {
         );
         let msg = access_failed.to_string();
         assert!(
-            msg.contains("failed to open driver DLL at C:\\bin\\AsusWinIO64.dll: sharing violation"),
+            msg.contains(
+                "failed to open driver DLL at C:\\bin\\AsusWinIO64.dll: sharing violation"
+            ),
             "{msg}"
         );
 

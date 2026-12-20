@@ -18,9 +18,8 @@ const DRIVER_SUBDIR: &str = "ASUSSystemAnalysis";
 const MAX_FALLBACK_DEPTH: usize = 6;
 const MAX_TEMP_ATTEMPTS: u32 = 64;
 const RESERVED_DEVICE_NAMES: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL",
-    "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
 /// Returns candidate paths for `AsusWinIO64.dll` in preference order:

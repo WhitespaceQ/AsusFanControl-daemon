@@ -8,7 +8,7 @@ use std::process;
 use std::time::SystemTime;
 
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
 };
 
 pub(crate) const DLL_NAME: &str = "AsusWinIO64.dll";

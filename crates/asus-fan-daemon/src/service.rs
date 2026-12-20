@@ -1,6 +1,6 @@
 use crate::pipe::ShutdownSignal;
 use crate::server::{
-    run_server_with_state, DriverFactory, DriverState, DEFAULT_RESUME_SETTLE_DELAY,
+    DEFAULT_RESUME_SETTLE_DELAY, DriverFactory, DriverState, run_server_with_state,
 };
 use asus_fan_driver::{FanDriver, MockDriver, WinIoDriver};
 use asus_fan_protocol::{ResumePolicy, SERVICE_NAME};
@@ -72,7 +72,9 @@ fn run_service_inner() -> Result<(), Box<dyn std::error::Error>> {
                         match param {
                             PowerEventParam::Suspend => {
                                 // Reset fans to auto synchronously before OS completes suspend.
-                                let mut guard = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                let mut guard = state
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                                 guard.on_suspend();
                             }
                             PowerEventParam::ResumeAutomatic
@@ -81,8 +83,9 @@ fn run_service_inner() -> Result<(), Box<dyn std::error::Error>> {
                                 // Re-initialize driver & apply resume policy off the SCM callback thread.
                                 let state_cloned = Arc::clone(state);
                                 thread::spawn(move || {
-                                    let mut guard =
-                                        state_cloned.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                    let mut guard = state_cloned
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                                     guard.on_resume();
                                 });
                             }

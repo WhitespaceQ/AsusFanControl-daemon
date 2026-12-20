@@ -1,8 +1,8 @@
 use crate::safety::{
-    check_manual_percent, parse_curve_percents, parse_curve_temps, parse_percent, FanSetting,
-    MIN_SAFE_PERCENT,
+    FanSetting, MIN_SAFE_PERCENT, check_manual_percent, parse_curve_percents, parse_curve_temps,
+    parse_percent,
 };
-use asus_fan_protocol::{ResumePolicy, DEFAULT_PIPE_NAME};
+use asus_fan_protocol::{DEFAULT_PIPE_NAME, ResumePolicy};
 use clap::{ArgMatches, Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -121,9 +121,10 @@ pub(crate) fn legacy_flag_order(matches: &ArgMatches) -> Vec<LegacyFlag> {
     for (id, flag) in candidates {
         if let Some(mut indices) = matches.indices_of(id)
             && let Some(first_idx) = indices.next()
-                && matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine) {
-                    ordered.push((first_idx, flag));
-                }
+            && matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine)
+        {
+            ordered.push((first_idx, flag));
+        }
     }
     ordered.sort_by_key(|(idx, _)| *idx);
     ordered.into_iter().map(|(_, flag)| flag).collect()
@@ -412,15 +413,17 @@ mod tests {
         .unwrap();
         assert!(safe_cli.check_fan_speed_safety(40).is_ok());
 
-        assert!(Cli::try_parse_from([
-            "asus-fan-cli",
-            "curve",
-            "set",
-            "0",
-            "40,40,55,65,75,82,90,100",
-            "0,15,30,45,60,75,90,100",
-        ])
-        .is_err());
+        assert!(
+            Cli::try_parse_from([
+                "asus-fan-cli",
+                "curve",
+                "set",
+                "0",
+                "40,40,55,65,75,82,90,100",
+                "0,15,30,45,60,75,90,100",
+            ])
+            .is_err()
+        );
     }
 
     #[test]

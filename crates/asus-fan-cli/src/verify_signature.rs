@@ -13,13 +13,13 @@ use std::ptr::null_mut;
 use thiserror::Error;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Security::Cryptography::{
-    CertGetNameStringW, CERT_CONTEXT, CERT_NAME_ATTR_TYPE,
+    CERT_CONTEXT, CERT_NAME_ATTR_TYPE, CertGetNameStringW,
 };
 use windows_sys::Win32::Security::WinTrust::{
-    WTHelperGetProvCertFromChain, WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData,
-    WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_FILE_INFO,
-    WTD_CHOICE_FILE, WTD_DISABLE_MD2_MD4, WTD_REVOKE_WHOLECHAIN, WTD_STATEACTION_CLOSE,
-    WTD_STATEACTION_VERIFY, WTD_UI_NONE,
+    WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_FILE_INFO, WTD_CHOICE_FILE,
+    WTD_DISABLE_MD2_MD4, WTD_REVOKE_WHOLECHAIN, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY,
+    WTD_UI_NONE, WTHelperGetProvCertFromChain, WTHelperGetProvSignerFromChain,
+    WTHelperProvDataFromStateData, WinVerifyTrust,
 };
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
@@ -75,87 +75,95 @@ pub(crate) fn verify_and_open(path: &Path) -> Result<File, SignatureError> {
     Ok(file)
 }
 
-unsafe fn base_data() -> WINTRUST_DATA { unsafe {
-    let mut d: WINTRUST_DATA = zeroed();
-    d.cbStruct = u32::try_from(size_of::<WINTRUST_DATA>()).expect("WINTRUST_DATA fits in u32");
-    d.dwUIChoice = WTD_UI_NONE;
-    d.fdwRevocationChecks = WTD_REVOKE_WHOLECHAIN;
-    // Do not set WTD_LIFETIME_SIGNING_FLAG: timestamped signatures must remain
-    // valid after certificate expiration.
-    d.dwProvFlags = WTD_DISABLE_MD2_MD4;
-    d
-}}
+unsafe fn base_data() -> WINTRUST_DATA {
+    unsafe {
+        let mut d: WINTRUST_DATA = zeroed();
+        d.cbStruct = u32::try_from(size_of::<WINTRUST_DATA>()).expect("WINTRUST_DATA fits in u32");
+        d.dwUIChoice = WTD_UI_NONE;
+        d.fdwRevocationChecks = WTD_REVOKE_WHOLECHAIN;
+        // Do not set WTD_LIFETIME_SIGNING_FLAG: timestamped signatures must remain
+        // valid after certificate expiration.
+        d.dwProvFlags = WTD_DISABLE_MD2_MD4;
+        d
+    }
+}
 
-unsafe fn verify_embedded(wpath: &[u16], file: &File) -> Result<(), SignatureError> { unsafe {
-    let mut fi: WINTRUST_FILE_INFO = zeroed();
-    fi.cbStruct =
-        u32::try_from(size_of::<WINTRUST_FILE_INFO>()).expect("WINTRUST_FILE_INFO fits in u32");
-    fi.pcwszFilePath = wpath.as_ptr();
-    fi.hFile = file.as_raw_handle().cast();
+unsafe fn verify_embedded(wpath: &[u16], file: &File) -> Result<(), SignatureError> {
+    unsafe {
+        let mut fi: WINTRUST_FILE_INFO = zeroed();
+        fi.cbStruct =
+            u32::try_from(size_of::<WINTRUST_FILE_INFO>()).expect("WINTRUST_FILE_INFO fits in u32");
+        fi.pcwszFilePath = wpath.as_ptr();
+        fi.hFile = file.as_raw_handle().cast();
 
-    let mut data = base_data();
-    data.dwUnionChoice = WTD_CHOICE_FILE;
-    data.Anonymous.pFile = &raw mut fi;
-    run_wvt(&mut data)
-}}
+        let mut data = base_data();
+        data.dwUnionChoice = WTD_CHOICE_FILE;
+        data.Anonymous.pFile = &raw mut fi;
+        run_wvt(&mut data)
+    }
+}
 
 /// Runs `WinVerifyTrust` (verify, inspect leaf signer Subject RDNs, then close).
-unsafe fn run_wvt(data: &mut WINTRUST_DATA) -> Result<(), SignatureError> { unsafe {
-    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-    data.dwStateAction = WTD_STATEACTION_VERIFY;
-    let status = WinVerifyTrust(
-        null_mut(),
-        &raw mut action,
-        core::ptr::from_mut::<WINTRUST_DATA>(data).cast(),
-    );
-
-    // Copy hWVTStateData before DropGuard mutably borrows `data`.
-    let state_data = data.hWVTStateData;
-    let _close_guard = DropGuard::new(data, |d| {
-        let mut close_action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-        d.dwStateAction = WTD_STATEACTION_CLOSE;
-        WinVerifyTrust(
+unsafe fn run_wvt(data: &mut WINTRUST_DATA) -> Result<(), SignatureError> {
+    unsafe {
+        let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+        data.dwStateAction = WTD_STATEACTION_VERIFY;
+        let status = WinVerifyTrust(
             null_mut(),
-            &raw mut close_action,
-            core::ptr::from_mut::<WINTRUST_DATA>(d).cast(),
+            &raw mut action,
+            core::ptr::from_mut::<WINTRUST_DATA>(data).cast(),
         );
-    });
 
-    if status != 0 {
-        return Err(SignatureError::WinVerifyTrust { status });
+        // Copy hWVTStateData before DropGuard mutably borrows `data`.
+        let state_data = data.hWVTStateData;
+        let _close_guard = DropGuard::new(data, |d| {
+            let mut close_action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+            d.dwStateAction = WTD_STATEACTION_CLOSE;
+            WinVerifyTrust(
+                null_mut(),
+                &raw mut close_action,
+                core::ptr::from_mut::<WINTRUST_DATA>(d).cast(),
+            );
+        });
+
+        if status != 0 {
+            return Err(SignatureError::WinVerifyTrust { status });
+        }
+
+        verify_signer_subject(state_data)
     }
-
-    verify_signer_subject(state_data)
-}}
+}
 
 unsafe fn read_cert_attr(
     cert: *const CERT_CONTEXT,
     label: &'static str,
     oid_nul: &[u8],
-) -> Result<String, SignatureError> { unsafe {
-    let oid_ptr: *const c_void = oid_nul.as_ptr().cast();
-    let needed = CertGetNameStringW(cert, CERT_NAME_ATTR_TYPE, 0, oid_ptr, null_mut(), 0);
-    // Return count includes the terminating NUL; <= 1 means absent or failure.
-    if needed <= 1 || needed > MAX_ATTR_WCHARS {
-        return Err(SignatureError::MissingSignerAttribute { field: label });
-    }
+) -> Result<String, SignatureError> {
+    unsafe {
+        let oid_ptr: *const c_void = oid_nul.as_ptr().cast();
+        let needed = CertGetNameStringW(cert, CERT_NAME_ATTR_TYPE, 0, oid_ptr, null_mut(), 0);
+        // Return count includes the terminating NUL; <= 1 means absent or failure.
+        if needed <= 1 || needed > MAX_ATTR_WCHARS {
+            return Err(SignatureError::MissingSignerAttribute { field: label });
+        }
 
-    let mut buf = vec![0u16; needed as usize];
-    let written = CertGetNameStringW(
-        cert,
-        CERT_NAME_ATTR_TYPE,
-        0,
-        oid_ptr,
-        buf.as_mut_ptr(),
-        needed,
-    );
-    if written <= 1 || written as usize > buf.len() || buf[written as usize - 1] != 0 {
-        return Err(SignatureError::MissingSignerAttribute { field: label });
-    }
+        let mut buf = vec![0u16; needed as usize];
+        let written = CertGetNameStringW(
+            cert,
+            CERT_NAME_ATTR_TYPE,
+            0,
+            oid_ptr,
+            buf.as_mut_ptr(),
+            needed,
+        );
+        if written <= 1 || written as usize > buf.len() || buf[written as usize - 1] != 0 {
+            return Err(SignatureError::MissingSignerAttribute { field: label });
+        }
 
-    String::from_utf16(&buf[..written as usize - 1])
-        .map_err(|_| SignatureError::MissingSignerAttribute { field: label })
-}}
+        String::from_utf16(&buf[..written as usize - 1])
+            .map_err(|_| SignatureError::MissingSignerAttribute { field: label })
+    }
+}
 
 fn validate_subject_attr(
     label: &'static str,
@@ -171,34 +179,36 @@ fn validate_subject_attr(
     Ok(())
 }
 
-unsafe fn verify_signer_subject(state_data: HANDLE) -> Result<(), SignatureError> { unsafe {
-    if state_data.is_null() {
-        return Err(SignatureError::MissingSignerData);
-    }
+unsafe fn verify_signer_subject(state_data: HANDLE) -> Result<(), SignatureError> {
+    unsafe {
+        if state_data.is_null() {
+            return Err(SignatureError::MissingSignerData);
+        }
 
-    let prov_data = WTHelperProvDataFromStateData(state_data);
-    if prov_data.is_null() {
-        return Err(SignatureError::MissingSignerData);
-    }
+        let prov_data = WTHelperProvDataFromStateData(state_data);
+        if prov_data.is_null() {
+            return Err(SignatureError::MissingSignerData);
+        }
 
-    let signer = WTHelperGetProvSignerFromChain(prov_data, 0, 0, 0);
-    if signer.is_null() {
-        return Err(SignatureError::MissingSignerData);
-    }
+        let signer = WTHelperGetProvSignerFromChain(prov_data, 0, 0, 0);
+        if signer.is_null() {
+            return Err(SignatureError::MissingSignerData);
+        }
 
-    let prov_cert = WTHelperGetProvCertFromChain(signer, 0);
-    if prov_cert.is_null() || (*prov_cert).pCert.is_null() {
-        return Err(SignatureError::MissingSignerData);
-    }
+        let prov_cert = WTHelperGetProvCertFromChain(signer, 0);
+        if prov_cert.is_null() || (*prov_cert).pCert.is_null() {
+            return Err(SignatureError::MissingSignerData);
+        }
 
-    let cert = (*prov_cert).pCert;
-    for &(label, oid_nul, expected) in EXPECTED_SUBJECT_ATTRS {
-        let actual = read_cert_attr(cert, label, oid_nul)?;
-        validate_subject_attr(label, actual, expected)?;
-    }
+        let cert = (*prov_cert).pCert;
+        for &(label, oid_nul, expected) in EXPECTED_SUBJECT_ATTRS {
+            let actual = read_cert_attr(cert, label, oid_nul)?;
+            validate_subject_attr(label, actual, expected)?;
+        }
 
-    Ok(())
-}}
+        Ok(())
+    }
+}
 
 #[cfg(test)]
 mod tests {

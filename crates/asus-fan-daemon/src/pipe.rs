@@ -1,25 +1,24 @@
-use crate::security::{to_wide_null, SecurityDescriptorGuard, PIPE_SDDL};
+use crate::security::{PIPE_SDDL, SecurityDescriptorGuard, to_wide_null};
 use std::io::{self, Read, Write};
 use std::mem::ManuallyDrop;
 use std::ptr;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA,
-    ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
-    WAIT_TIMEOUT,
+    CloseHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_OPERATION_ABORTED,
+    ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
+    FILE_FLAG_OVERLAPPED, FlushFileBuffers, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
 };
+use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE,
+    CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
-use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 /// Maximum time to wait for the first byte of a request on an open connection.
 pub const IDLE_READ_TIMEOUT: Duration = Duration::from_millis(5000);
@@ -260,7 +259,15 @@ impl Write for PipeStream {
         ov.hEvent = self.io_event;
 
         let mut written = 0u32;
-        let ok = unsafe { WriteFile(self.handle, buf.as_ptr(), to_write, &raw mut written, &raw mut ov) };
+        let ok = unsafe {
+            WriteFile(
+                self.handle,
+                buf.as_ptr(),
+                to_write,
+                &raw mut written,
+                &raw mut ov,
+            )
+        };
 
         if ok != 0 {
             return Ok(written as usize);
@@ -540,9 +547,10 @@ impl PipeListener {
         // window in which no instance is listening. At capacity, `pending` stays empty and
         // the next `accept` blocks until a client disconnects.
         if let Some(next_permit) = Slots::try_acquire(&self.slots)
-            && let Ok(instance) = self.new_instance(next_permit) {
-                self.pending = Some(instance);
-            }
+            && let Ok(instance) = self.new_instance(next_permit)
+        {
+            self.pending = Some(instance);
+        }
 
         let stream = PipeStream::new(handle, self.shutdown.clone())?
             .with_frame_timeouts(self.idle_timeout, self.frame_timeout);

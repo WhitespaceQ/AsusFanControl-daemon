@@ -75,7 +75,7 @@ pub(crate) fn verify_and_open(path: &Path) -> Result<File, SignatureError> {
     Ok(file)
 }
 
-unsafe fn base_data() -> WINTRUST_DATA {
+unsafe fn base_data() -> WINTRUST_DATA { unsafe {
     let mut d: WINTRUST_DATA = zeroed();
     d.cbStruct = u32::try_from(size_of::<WINTRUST_DATA>()).expect("WINTRUST_DATA fits in u32");
     d.dwUIChoice = WTD_UI_NONE;
@@ -84,9 +84,9 @@ unsafe fn base_data() -> WINTRUST_DATA {
     // valid after certificate expiration.
     d.dwProvFlags = WTD_DISABLE_MD2_MD4;
     d
-}
+}}
 
-unsafe fn verify_embedded(wpath: &[u16], file: &File) -> Result<(), SignatureError> {
+unsafe fn verify_embedded(wpath: &[u16], file: &File) -> Result<(), SignatureError> { unsafe {
     let mut fi: WINTRUST_FILE_INFO = zeroed();
     fi.cbStruct =
         u32::try_from(size_of::<WINTRUST_FILE_INFO>()).expect("WINTRUST_FILE_INFO fits in u32");
@@ -97,10 +97,10 @@ unsafe fn verify_embedded(wpath: &[u16], file: &File) -> Result<(), SignatureErr
     data.dwUnionChoice = WTD_CHOICE_FILE;
     data.Anonymous.pFile = &raw mut fi;
     run_wvt(&mut data)
-}
+}}
 
 /// Runs `WinVerifyTrust` (verify, inspect leaf signer Subject RDNs, then close).
-unsafe fn run_wvt(data: &mut WINTRUST_DATA) -> Result<(), SignatureError> {
+unsafe fn run_wvt(data: &mut WINTRUST_DATA) -> Result<(), SignatureError> { unsafe {
     let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
     data.dwStateAction = WTD_STATEACTION_VERIFY;
     let status = WinVerifyTrust(
@@ -126,13 +126,13 @@ unsafe fn run_wvt(data: &mut WINTRUST_DATA) -> Result<(), SignatureError> {
     }
 
     verify_signer_subject(state_data)
-}
+}}
 
 unsafe fn read_cert_attr(
     cert: *const CERT_CONTEXT,
     label: &'static str,
     oid_nul: &[u8],
-) -> Result<String, SignatureError> {
+) -> Result<String, SignatureError> { unsafe {
     let oid_ptr: *const c_void = oid_nul.as_ptr().cast();
     let needed = CertGetNameStringW(cert, CERT_NAME_ATTR_TYPE, 0, oid_ptr, null_mut(), 0);
     // Return count includes the terminating NUL; <= 1 means absent or failure.
@@ -155,7 +155,7 @@ unsafe fn read_cert_attr(
 
     String::from_utf16(&buf[..written as usize - 1])
         .map_err(|_| SignatureError::MissingSignerAttribute { field: label })
-}
+}}
 
 fn validate_subject_attr(
     label: &'static str,
@@ -171,7 +171,7 @@ fn validate_subject_attr(
     Ok(())
 }
 
-unsafe fn verify_signer_subject(state_data: HANDLE) -> Result<(), SignatureError> {
+unsafe fn verify_signer_subject(state_data: HANDLE) -> Result<(), SignatureError> { unsafe {
     if state_data.is_null() {
         return Err(SignatureError::MissingSignerData);
     }
@@ -198,7 +198,7 @@ unsafe fn verify_signer_subject(state_data: HANDLE) -> Result<(), SignatureError
     }
 
     Ok(())
-}
+}}
 
 #[cfg(test)]
 mod tests {

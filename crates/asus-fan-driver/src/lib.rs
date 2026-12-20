@@ -73,14 +73,14 @@ struct WinIoFns {
     read_cpu_temp: unsafe extern "system" fn() -> u64,
 }
 
-unsafe fn load_symbol<T: Copy>(lib: &Library, name: &'static [u8]) -> Result<T, DriverError> {
+unsafe fn load_symbol<T: Copy>(lib: &Library, name: &'static [u8]) -> Result<T, DriverError> { unsafe {
     let name_str = std::str::from_utf8(&name[..name.len() - 1]).unwrap_or("<invalid>");
     let sym: Symbol<'_, T> = lib.get(name).map_err(|source| DriverError::SymbolLoad {
         symbol: name_str,
         source,
     })?;
     Ok(*sym)
-}
+}}
 
 /// Safe wrapper over `AsusWinIO64.dll`.
 ///

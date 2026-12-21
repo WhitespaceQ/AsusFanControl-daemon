@@ -615,3 +615,203 @@ fn register_task_xml(task_uri: &str, xml_path: &Path) -> Result<(), TaskSchedule
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn join_u8_csv_formats_empty_single_and_multiple() {
+        assert_eq!(join_u8_csv(&[]), "");
+        assert_eq!(join_u8_csv(&[0]), "0");
+        assert_eq!(join_u8_csv(&[255]), "255");
+        assert_eq!(join_u8_csv(&[30, 45, 55, 65]), "30,45,55,65");
+    }
+
+    #[test]
+    fn format_curve_args_matches_expected_cli_layout() {
+        let args = format_curve_args(
+            0,
+            &[30, 45, 55, 65, 75, 82, 90, 95],
+            &[0, 30, 40, 55, 70, 85, 95, 100],
+        );
+        assert_eq!(
+            args,
+            "curve set 0 30,45,55,65,75,82,90,95 0,30,40,55,70,85,95,100 --allow-unsafe-value"
+        );
+    }
+
+    #[test]
+    fn create_or_edit_rejects_empty_curve_arrays() {
+        let err = create_or_edit_task_scheduler(0, [], []).expect_err("expected empty error");
+        assert!(matches!(err, TaskSchedulerError::InvalidInput(_)));
+        assert!(err.to_string().contains("must not be empty"));
+    }
+
+    #[test]
+    fn validate_sid_accepts_valid_sids() {
+        assert!(validate_sid("S-1-0-0").is_ok());
+        assert!(validate_sid("S-1-5-18").is_ok());
+        assert!(validate_sid("S-1-5-21-1234567890-2345678901-3456789012-1001").is_ok());
+        // Maximum 48-bit authority (2^48 - 1) and maximum u32 sub-authority.
+        assert!(validate_sid("S-1-281474976710655-4294967295").is_ok());
+        // Exactly 17 segments: revision + authority + 15 sub-authorities.
+        let max_subs = format!("S-1-5-{}", vec!["1"; 15].join("-"));
+        assert!(validate_sid(&max_subs).is_ok());
+    }
+
+    #[test]
+    fn validate_sid_rejects_malformed_and_out_of_bounds_sids() {
+        let too_many_subs = format!("S-1-5-{}", vec!["1"; 16].join("-"));
+        let invalid = [
+            "",
+            "s-1-5-18",
+            "S-2-5-18",
+            "S-1-5",
+            "S-1-5-",
+            "S-1-5--18",
+            "S-1-05-18",
+            "S-1-5-018",
+            "S-1-5-+18",
+            "S-1-5-18abc",
+            "S-1-281474976710656-1", // 2^48 (exceeds 48-bit authority)
+            "S-1-5-4294967296",      // u32::MAX + 1
+            too_many_subs.as_str(),
+        ];
+        for sid in invalid {
+            assert!(
+                matches!(validate_sid(sid), Err(TaskSchedulerError::InvalidOutput(_))),
+                "expected InvalidOutput for SID {sid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn normalize_windows_exe_path_handles_verbatim_and_unc_prefixes() {
+        let plain = r"C:\Program Files\AsusFanControl\asus-fan-cli.exe";
+        assert_eq!(normalize_windows_exe_path(plain), plain);
+
+        let verbatim = r"\\?\C:\Program Files\AsusFanControl\asus-fan-cli.exe";
+        assert_eq!(normalize_windows_exe_path(verbatim), plain);
+
+        let verbatim_unc = r"\\?\UNC\server\share\asus-fan-cli.exe";
+        assert_eq!(
+            normalize_windows_exe_path(verbatim_unc),
+            r"\\server\share\asus-fan-cli.exe"
+        );
+
+        // Paths >= 260 UTF-16 units retain their verbatim prefix.
+        let long_tail = "a".repeat(260);
+        let long_verbatim = format!(r"\\?\C:\{long_tail}\asus-fan-cli.exe");
+        assert_eq!(normalize_windows_exe_path(&long_verbatim), long_verbatim);
+    }
+
+    #[test]
+    fn validate_and_escape_xml_text_escapes_entities_and_rejects_bad_chars() {
+        assert_eq!(
+            validate_and_escape_xml_text(r#"a & b < c > d "e" 'f'"#, "field", false).unwrap(),
+            "a &amp; b &lt; c &gt; d &quot;e&quot; &apos;f&apos;"
+        );
+
+        assert_eq!(validate_and_escape_xml_text("", "field", true).unwrap(), "");
+        assert!(matches!(
+            validate_and_escape_xml_text("", "field", false),
+            Err(TaskSchedulerError::InvalidInput(_))
+        ));
+
+        let disallowed = ['\u{0000}', '\u{0009}', '\u{000A}', '\u{000D}', '\u{007F}', '\u{0085}', '\u{FFFE}', '\u{FFFF}'];
+        for ch in disallowed {
+            let s = format!("ok{ch}bad");
+            assert!(
+                matches!(
+                    validate_and_escape_xml_text(&s, "field", false),
+                    Err(TaskSchedulerError::InvalidInput(_))
+                ),
+                "expected rejection for U+{:04X}",
+                u32::from(ch)
+            );
+        }
+
+        let too_long = "x".repeat(MAX_COMMAND_FIELD_UTF16_UNITS + 1);
+        assert!(matches!(
+            validate_and_escape_xml_text(&too_long, "field", false),
+            Err(TaskSchedulerError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn build_task_xml_interpolates_fields_and_uses_crlf() {
+        let xml = build_task_xml(
+            r"\Set fan 1 curve at start-up",
+            "6",
+            "2026-12-22T01:35:00.1234567Z",
+            r"LAPTOP\user",
+            "S-1-5-21-1-2-3-1001",
+            r"C:\Tools\asus-fan-cli.exe",
+            "curve set 1 40,80 30,90 --allow-unsafe-value",
+        );
+
+        assert!(xml.contains("<URI>\\Set fan 1 curve at start-up</URI>"));
+        assert!(xml.contains("<Delay>PT6M</Delay>"));
+        assert!(xml.contains("<Date>2026-12-22T01:35:00.1234567Z</Date>"));
+        assert!(xml.contains("<Author>LAPTOP\\user</Author>"));
+        assert!(xml.contains("<UserId>S-1-5-21-1-2-3-1001</UserId>"));
+        assert!(xml.contains("<Command>C:\\Tools\\asus-fan-cli.exe</Command>"));
+        assert!(xml.contains("<Arguments>curve set 1 40,80 30,90 --allow-unsafe-value</Arguments>"));
+        assert!(xml.contains("\r\n"));
+        assert!(!xml.replace("\r\n", "").contains('\n'));
+    }
+
+    #[test]
+    fn encode_utf16le_with_bom_encodes_ascii_and_surrogate_pair() {
+        let bytes = encode_utf16le_with_bom("A😀");
+        // BOM (FF FE), 'A' (41 00), U+1F600 surrogate pair (D83D DE00 -> 3D D8 00 DE)
+        assert_eq!(bytes, vec![0xFF, 0xFE, 0x41, 0x00, 0x3D, 0xD8, 0x00, 0xDE]);
+    }
+
+    #[test]
+    fn format_utc_iso8601_now_matches_expected_shape() {
+        let ts = format_utc_iso8601_now().expect("system clock should be after Unix epoch");
+        // YYYY-MM-DDTHH:MM:SS.fffffffZ
+        assert_eq!(ts.len(), 28, "unexpected timestamp length: {ts}");
+        let b = ts.as_bytes();
+        assert_eq!(b[4], b'-');
+        assert_eq!(b[7], b'-');
+        assert_eq!(b[10], b'T');
+        assert_eq!(b[13], b':');
+        assert_eq!(b[16], b':');
+        assert_eq!(b[19], b'.');
+        assert_eq!(b[27], b'Z');
+    }
+
+    #[test]
+    fn write_unique_temp_xml_writes_distinct_files_and_cleans_up() {
+        let payload = b"\xFF\xFEtest";
+        let path_one = {
+            let guard = write_unique_temp_xml(payload).expect("first temp file");
+            assert_eq!(fs::read(&guard.0).unwrap(), payload);
+            guard.0.clone()
+        };
+        assert!(!path_one.exists(), "TempFileGuard should delete file on drop");
+
+        let g1 = write_unique_temp_xml(payload).expect("temp file 1");
+        let g2 = write_unique_temp_xml(payload).expect("temp file 2");
+        assert_ne!(g1.0, g2.0);
+    }
+
+    #[test]
+    fn error_display_and_source_behave_as_expected() {
+        let io_err = TaskSchedulerError::Io(io::Error::new(io::ErrorKind::NotFound, "missing"));
+        assert!(io_err.to_string().contains("I/O error:"));
+        assert!(io_err.source().is_some());
+
+        let cmd_err = TaskSchedulerError::CommandFailed {
+            program: "schtasks.exe",
+            status: Some(1),
+            stderr: "denied".to_string(),
+            stdout: String::new(),
+        };
+        assert!(cmd_err.to_string().contains("schtasks.exe failed (exit=Some(1))"));
+        assert!(cmd_err.source().is_none());
+    }
+}

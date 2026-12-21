@@ -115,7 +115,7 @@ pub(crate) fn create_or_edit_task_scheduler<const N: usize>(
         ));
     }
 
-    let task_uri = format!(r"\Set fan {fan_index} curve at start-up");
+    let task_uri = format_task_uri(fan_index);
     let task_delay = 5u8.saturating_add(fan_index).to_string();
 
     let command_args = format_curve_args(fan_index, &temps, &percents);
@@ -165,6 +165,32 @@ pub(crate) fn create_or_edit_task_scheduler<const N: usize>(
 
     let temp_file = write_unique_temp_xml(&xml_utf16le)?;
     register_task_xml(&task_uri, &temp_file.0)
+}
+
+/// Deletes the `\Set fan {fan_index} curve at start-up` Windows scheduled task.
+pub(crate) fn delete_task_scheduler(fan_index: u8) -> Result<(), TaskSchedulerError> {
+    let task_uri = format_task_uri(fan_index);
+    let schtasks_path = system32_exe("schtasks.exe")?;
+    let output = Command::new(&schtasks_path)
+        .args(["/Delete", "/TN", &task_uri, "/F"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(TaskSchedulerError::Io)?;
+
+    if !output.status.success() {
+        return Err(TaskSchedulerError::CommandFailed {
+            program: "schtasks.exe",
+            status: output.status.code(),
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            stdout: String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        });
+    }
+
+    Ok(())
+}
+
+fn format_task_uri(fan_index: u8) -> String {
+    format!(r"\Set fan {fan_index} curve at start-up")
 }
 
 fn resolve_cli_exe() -> Result<PathBuf, TaskSchedulerError> {
@@ -719,7 +745,10 @@ mod tests {
             Err(TaskSchedulerError::InvalidInput(_))
         ));
 
-        let disallowed = ['\u{0000}', '\u{0009}', '\u{000A}', '\u{000D}', '\u{007F}', '\u{0085}', '\u{FFFE}', '\u{FFFF}'];
+        let disallowed = [
+            '\u{0000}', '\u{0009}', '\u{000A}', '\u{000D}', '\u{007F}', '\u{0085}', '\u{FFFE}',
+            '\u{FFFF}',
+        ];
         for ch in disallowed {
             let s = format!("ok{ch}bad");
             assert!(
@@ -757,7 +786,9 @@ mod tests {
         assert!(xml.contains("<Author>LAPTOP\\user</Author>"));
         assert!(xml.contains("<UserId>S-1-5-21-1-2-3-1001</UserId>"));
         assert!(xml.contains("<Command>C:\\Tools\\asus-fan-cli.exe</Command>"));
-        assert!(xml.contains("<Arguments>curve set 1 40,80 30,90 --allow-unsafe-value</Arguments>"));
+        assert!(
+            xml.contains("<Arguments>curve set 1 40,80 30,90 --allow-unsafe-value</Arguments>")
+        );
         assert!(xml.contains("\r\n"));
         assert!(!xml.replace("\r\n", "").contains('\n'));
     }
@@ -792,7 +823,10 @@ mod tests {
             assert_eq!(fs::read(&guard.0).unwrap(), payload);
             guard.0.clone()
         };
-        assert!(!path_one.exists(), "TempFileGuard should delete file on drop");
+        assert!(
+            !path_one.exists(),
+            "TempFileGuard should delete file on drop"
+        );
 
         let g1 = write_unique_temp_xml(payload).expect("temp file 1");
         let g2 = write_unique_temp_xml(payload).expect("temp file 2");
@@ -811,7 +845,11 @@ mod tests {
             stderr: "denied".to_string(),
             stdout: String::new(),
         };
-        assert!(cmd_err.to_string().contains("schtasks.exe failed (exit=Some(1))"));
+        assert!(
+            cmd_err
+                .to_string()
+                .contains("schtasks.exe failed (exit=Some(1))")
+        );
         assert!(cmd_err.source().is_none());
     }
 }

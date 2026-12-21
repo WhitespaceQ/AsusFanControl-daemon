@@ -1,6 +1,6 @@
 use crate::curve;
 use crate::pipe::{PipeListener, PipeStream, ShutdownSignal};
-use crate::task_scheduler::create_or_edit_task_scheduler;
+use crate::task_scheduler::{create_or_edit_task_scheduler, delete_task_scheduler};
 use asus_fan_driver::{DriverError, FanDriver};
 use asus_fan_protocol::{ErrorCode, Request, Response, ResumePolicy, read_message, write_message};
 use std::collections::BTreeMap;
@@ -326,6 +326,9 @@ impl DriverState {
                             {
                                 Ok(()) => {
                                     self.desired_state.set_one(fan_index, 0);
+                                    if let Err(err) = delete_task_scheduler(fan_index) {
+                                        eprintln!("failed to delete startup task: {err}");
+                                    }
                                     Response::Ok
                                 }
                                 Err(e) => driver_err_to_response(e),

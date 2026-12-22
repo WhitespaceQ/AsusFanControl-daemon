@@ -3,6 +3,7 @@ mod pipe;
 mod security;
 mod server;
 mod service;
+mod task_scheduler;
 
 use crate::pipe::ShutdownSignal;
 use crate::server::{DEFAULT_RESUME_SETTLE_DELAY, DriverState, run_server_with_state};

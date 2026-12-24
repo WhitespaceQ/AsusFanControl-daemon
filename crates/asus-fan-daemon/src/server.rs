@@ -23,7 +23,7 @@ enum DesiredFanState {
 }
 
 impl DesiredFanState {
-    fn set_one(&mut self, fan_index: u8, percent: u8) {
+    fn set_one(&mut self, fan_index: u8, percent: u8, fan_count: usize) {
         match self {
             DesiredFanState::Auto => {
                 if percent > 0 {
@@ -34,10 +34,17 @@ impl DesiredFanState {
             }
             DesiredFanState::All(prev) => {
                 if *prev != percent {
-                    // Preserve explicit override for `fan_index`; other fans aren't tracked by count
-                    // unless queried, so store `fan_index` override if non-zero.
+                    // Materialize the implicit all-fans target so later per-fan
+                    // overrides keep track of every fan for resume restore.
                     let mut map = BTreeMap::new();
-                    if percent > 0 {
+                    for idx in 0..fan_count.min(usize::from(u8::MAX) + 1) {
+                        if let Ok(idx) = u8::try_from(idx) {
+                            map.insert(idx, *prev);
+                        }
+                    }
+                    if percent == 0 {
+                        map.remove(&fan_index);
+                    } else {
                         map.insert(fan_index, percent);
                     }
                     *self = if map.is_empty() {
@@ -308,7 +315,7 @@ impl DriverState {
                             "invalid fan index {fan_index} (fan count is {fan_count})"
                         ),
                     },
-                    Ok(_) => {
+                    Ok(fan_count) => {
                         if let Err(message) = curve::set_curve_enabled(fan_index, enabled) {
                             return Response::Error {
                                 code: ErrorCode::InvalidArgument,
@@ -325,7 +332,11 @@ impl DriverState {
                                 .and_then(|d| d.set_fan_speed_percent(0, fan_index))
                             {
                                 Ok(()) => {
-                                    self.desired_state.set_one(fan_index, 0);
+                                    self.desired_state.set_one(
+                                        fan_index,
+                                        0,
+                                        usize::try_from(fan_count).unwrap_or(0),
+                                    );
                                     if let Err(err) = delete_task_scheduler(fan_index) {
                                         eprintln!("failed to delete startup task: {err}");
                                     }
@@ -339,18 +350,29 @@ impl DriverState {
                 }
             }
             Request::SetFanSpeed { fan_index, percent } => {
-                match self
+                let result = match self
                     .driver_mut()
-                    .and_then(|d| d.set_fan_speed_percent(percent, fan_index))
+                    .and_then(asus_fan_driver::FanDriver::fan_count)
                 {
-                    Ok(()) => {
+                    Ok(fan_count) => self
+                        .driver_mut()
+                        .and_then(|d| d.set_fan_speed_percent(percent, fan_index))
+                        .map(|()| fan_count),
+                    Err(e) => Err(e),
+                };
+                match result {
+                    Ok(fan_count) => {
                         if curve::disable_curve(fan_index) {
                             eprintln!(
                                 "notice: disabled fan curve for fan {fan_index} due to manual SetFanSpeed"
                             );
                         }
                         self.curve_states.remove(&fan_index);
-                        self.desired_state.set_one(fan_index, percent);
+                        self.desired_state.set_one(
+                            fan_index,
+                            percent,
+                            usize::try_from(fan_count).unwrap_or(0),
+                        );
                         Response::Ok
                     }
                     Err(e) => driver_err_to_response(e),
@@ -426,7 +448,11 @@ impl DriverState {
                 .driver_mut()
                 .and_then(|d| d.set_fan_speed_percent(target, fan_index))
             {
-                self.desired_state.set_one(fan_index, target);
+                self.desired_state.set_one(
+                    fan_index,
+                    target,
+                    usize::try_from(fan_count).unwrap_or(0),
+                );
             }
         }
     }
@@ -639,5 +665,101 @@ mod tests {
         assert!(!mock.lock().unwrap().fans[0].test_mode);
         assert!(mock.lock().unwrap().fans[1].test_mode);
         assert_eq!(mock.lock().unwrap().fans[1].pwm_duty, 255);
+    }
+
+    #[test]
+    fn desired_state_preserves_unmodified_fans_after_all_to_single_override() {
+        let mock = Arc::new(Mutex::new(MockDriver::with_fans(3, 50)));
+        let inits = Arc::new(AtomicUsize::new(0));
+        let mut state = DriverState::open(
+            make_counting_factory(Arc::clone(&mock), Arc::clone(&inits)),
+            true,
+            ResumePolicy::Auto,
+            Duration::ZERO,
+        )
+        .unwrap();
+
+        assert_eq!(
+            state.handle_request(Request::SetFanSpeeds { percent: 50 }),
+            Response::Ok
+        );
+        assert_eq!(state.desired_state, DesiredFanState::All(50));
+
+        assert_eq!(
+            state.handle_request(Request::SetFanSpeed {
+                fan_index: 0,
+                percent: 75
+            }),
+            Response::Ok
+        );
+        assert_eq!(
+            state.desired_state,
+            DesiredFanState::PerFan(BTreeMap::from([(0, 75), (1, 50), (2, 50)]))
+        );
+
+        assert_eq!(
+            state.handle_request(Request::SetFanSpeed {
+                fan_index: 0,
+                percent: 0
+            }),
+            Response::Ok
+        );
+        assert_eq!(
+            state.desired_state,
+            DesiredFanState::PerFan(BTreeMap::from([(1, 50), (2, 50)]))
+        );
+
+        assert_eq!(
+            state.handle_request(Request::SetFanSpeed {
+                fan_index: 1,
+                percent: 0
+            }),
+            Response::Ok
+        );
+        assert_eq!(
+            state.handle_request(Request::SetFanSpeed {
+                fan_index: 2,
+                percent: 0
+            }),
+            Response::Ok
+        );
+        assert_eq!(state.desired_state, DesiredFanState::Auto);
+    }
+
+    #[test]
+    fn restore_after_all_to_single_override_reapplies_every_fan() {
+        let mock = Arc::new(Mutex::new(MockDriver::with_fans(3, 50)));
+        let inits = Arc::new(AtomicUsize::new(0));
+        let mut state = DriverState::open(
+            make_counting_factory(Arc::clone(&mock), Arc::clone(&inits)),
+            true,
+            ResumePolicy::Restore,
+            Duration::ZERO,
+        )
+        .unwrap();
+
+        assert_eq!(
+            state.handle_request(Request::SetFanSpeeds { percent: 50 }),
+            Response::Ok
+        );
+        assert_eq!(
+            state.handle_request(Request::SetFanSpeed {
+                fan_index: 0,
+                percent: 75
+            }),
+            Response::Ok
+        );
+
+        state.on_suspend();
+        assert!(mock.lock().unwrap().fans.iter().all(|fan| !fan.test_mode));
+
+        state.on_resume();
+        let guard = mock.lock().unwrap();
+        assert!(guard.fans[0].test_mode);
+        assert_eq!(guard.fans[0].pwm_duty, 191);
+        assert!(guard.fans[1].test_mode);
+        assert_eq!(guard.fans[1].pwm_duty, 127);
+        assert!(guard.fans[2].test_mode);
+        assert_eq!(guard.fans[2].pwm_duty, 127);
     }
 }

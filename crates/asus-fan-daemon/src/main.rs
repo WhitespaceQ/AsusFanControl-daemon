@@ -108,7 +108,7 @@ mod tests {
     use super::*;
     use crate::security::to_wide_null;
     use crate::server::DriverFactory;
-    use asus_fan_driver::{FanDriver, MockDriver};
+    use asus_fan_driver::{FanDriver, MockDriver, SharedDriver};
     use asus_fan_protocol::{ErrorCode, Request, Response, read_message, write_message};
     use std::fs::File;
     use std::io::BufReader;
@@ -121,49 +121,6 @@ mod tests {
     };
     use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_NONE, OPEN_EXISTING};
     use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
-
-    struct SharedMock(Arc<Mutex<MockDriver>>);
-
-    impl FanDriver for SharedMock {
-        fn fan_count(&mut self) -> Result<i32, asus_fan_driver::DriverError> {
-            self.0.lock().unwrap().fan_count()
-        }
-        fn get_fan_speed(&mut self, fan_index: u8) -> Result<i32, asus_fan_driver::DriverError> {
-            self.0.lock().unwrap().get_fan_speed(fan_index)
-        }
-        fn get_fan_speeds(&mut self) -> Result<Vec<i32>, asus_fan_driver::DriverError> {
-            self.0.lock().unwrap().get_fan_speeds()
-        }
-        fn set_fan_speed_raw(
-            &mut self,
-            value: u8,
-            fan_index: u8,
-        ) -> Result<(), asus_fan_driver::DriverError> {
-            self.0.lock().unwrap().set_fan_speed_raw(value, fan_index)
-        }
-        fn set_fan_speed_percent(
-            &mut self,
-            percent: u8,
-            fan_index: u8,
-        ) -> Result<(), asus_fan_driver::DriverError> {
-            self.0
-                .lock()
-                .unwrap()
-                .set_fan_speed_percent(percent, fan_index)
-        }
-        fn set_fan_speeds_percent(
-            &mut self,
-            percent: u8,
-        ) -> Result<(), asus_fan_driver::DriverError> {
-            self.0.lock().unwrap().set_fan_speeds_percent(percent)
-        }
-        fn cpu_temp(&mut self) -> Result<u64, asus_fan_driver::DriverError> {
-            self.0.lock().unwrap().cpu_temp()
-        }
-        fn is_mock(&self) -> bool {
-            true
-        }
-    }
 
     fn connect_test_pipe(pipe_name: &str) -> File {
         let wide = to_wide_null(pipe_name);
@@ -198,7 +155,7 @@ mod tests {
         let mock_state = Arc::new(Mutex::new(MockDriver::with_fans(2, 58)));
         let mock_for_factory = Arc::clone(&mock_state);
         let factory: DriverFactory = Arc::new(move || {
-            Ok(Box::new(SharedMock(Arc::clone(&mock_for_factory))) as Box<dyn FanDriver>)
+            Ok(Box::new(SharedDriver::new(Arc::clone(&mock_for_factory))) as Box<dyn FanDriver>)
         });
         let state = Arc::new(Mutex::new(
             DriverState::open(factory, true, ResumePolicy::Auto, Duration::ZERO).unwrap(),

@@ -326,6 +326,60 @@ impl FanDriver for MockDriver {
     }
 }
 
+/// Interior-mutable `FanDriver` wrapper over a shared driver instance.
+///
+/// Lets tests inspect and drive the same mock/state through an `Arc<Mutex<D>>`
+/// both inside and outside a boxed `dyn FanDriver`.
+pub struct SharedDriver<D> {
+    inner: std::sync::Arc<std::sync::Mutex<D>>,
+}
+
+impl<D> SharedDriver<D> {
+    pub fn new(inner: std::sync::Arc<std::sync::Mutex<D>>) -> Self {
+        Self { inner }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, D> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl<D: FanDriver> FanDriver for SharedDriver<D> {
+    fn fan_count(&mut self) -> Result<i32, DriverError> {
+        self.lock().fan_count()
+    }
+
+    fn get_fan_speed(&mut self, fan_index: u8) -> Result<i32, DriverError> {
+        self.lock().get_fan_speed(fan_index)
+    }
+
+    fn get_fan_speeds(&mut self) -> Result<Vec<i32>, DriverError> {
+        self.lock().get_fan_speeds()
+    }
+
+    fn set_fan_speed_raw(&mut self, value: u8, fan_index: u8) -> Result<(), DriverError> {
+        self.lock().set_fan_speed_raw(value, fan_index)
+    }
+
+    fn set_fan_speed_percent(&mut self, percent: u8, fan_index: u8) -> Result<(), DriverError> {
+        self.lock().set_fan_speed_percent(percent, fan_index)
+    }
+
+    fn set_fan_speeds_percent(&mut self, percent: u8) -> Result<(), DriverError> {
+        self.lock().set_fan_speeds_percent(percent)
+    }
+
+    fn cpu_temp(&mut self) -> Result<u64, DriverError> {
+        self.lock().cpu_temp()
+    }
+
+    fn is_mock(&self) -> bool {
+        self.lock().is_mock()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

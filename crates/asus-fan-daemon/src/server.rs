@@ -543,45 +543,8 @@ pub fn run_server_with_state(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use asus_fan_driver::MockDriver;
+    use asus_fan_driver::{MockDriver, SharedDriver};
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct CountingMock {
-        state: Arc<Mutex<MockDriver>>,
-    }
-
-    impl FanDriver for CountingMock {
-        fn fan_count(&mut self) -> Result<i32, DriverError> {
-            self.state.lock().unwrap().fan_count()
-        }
-        fn get_fan_speed(&mut self, fan_index: u8) -> Result<i32, DriverError> {
-            self.state.lock().unwrap().get_fan_speed(fan_index)
-        }
-        fn get_fan_speeds(&mut self) -> Result<Vec<i32>, DriverError> {
-            self.state.lock().unwrap().get_fan_speeds()
-        }
-        fn set_fan_speed_raw(&mut self, value: u8, fan_index: u8) -> Result<(), DriverError> {
-            self.state
-                .lock()
-                .unwrap()
-                .set_fan_speed_raw(value, fan_index)
-        }
-        fn set_fan_speed_percent(&mut self, percent: u8, fan_index: u8) -> Result<(), DriverError> {
-            self.state
-                .lock()
-                .unwrap()
-                .set_fan_speed_percent(percent, fan_index)
-        }
-        fn set_fan_speeds_percent(&mut self, percent: u8) -> Result<(), DriverError> {
-            self.state.lock().unwrap().set_fan_speeds_percent(percent)
-        }
-        fn cpu_temp(&mut self) -> Result<u64, DriverError> {
-            self.state.lock().unwrap().cpu_temp()
-        }
-        fn is_mock(&self) -> bool {
-            true
-        }
-    }
 
     fn make_counting_factory(
         mock: Arc<Mutex<MockDriver>>,
@@ -589,9 +552,7 @@ mod tests {
     ) -> DriverFactory {
         Arc::new(move || {
             init_count.fetch_add(1, Ordering::SeqCst);
-            Ok(Box::new(CountingMock {
-                state: Arc::clone(&mock),
-            }))
+            Ok(Box::new(SharedDriver::new(Arc::clone(&mock))) as Box<dyn FanDriver>)
         })
     }
 
